@@ -1,0 +1,20 @@
+# Caddy is the ONLY service that publishes ports (.docs/06). It terminates TLS
+# (automatic certs in prod) and reverse-proxies to the Phoenix app on the internal
+# network. The seams (sidecar:8001, browser:8002) and Postgres are never exposed.
+{
+	# In production Caddy obtains/renews certificates automatically for PHX_HOST.
+	# For localhost, `tls internal` issues a local cert so https works in dev.
+	auto_https disable_redirects
+}
+
+{$PHX_HOST:localhost} {
+	encode zstd gzip
+
+	# WebSocket + normal HTTP both go to the app; LiveView rides the upgrade.
+	reverse_proxy app:4000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+
+	tls internal
+}

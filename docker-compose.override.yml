@@ -1,0 +1,21 @@
+# Local-dev overrides (auto-merged by `docker compose up`). Publishes the internal
+# services on loopback ONLY so you can reach them from the host for debugging.
+# Never deploy with this file present.
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  app:
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      PORT: "4000"
+
+  sidecar:
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  browser:
+    ports:
+      - "127.0.0.1:8002:8002"

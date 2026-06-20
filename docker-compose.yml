@@ -1,0 +1,103 @@
+# Nerve — the whole self-hosted stack on one Hetzner box (.docs/06).
+# Only Caddy publishes ports. Every other service is on the internal network:
+# the two localhost seams (ML sidecar, browser workers) and Postgres are never
+# publicly reachable. Override ports for local dev via docker-compose.override.yml.
+name: nerve
+
+services:
+  db:
+    image: timescale/timescaledb:2.17.2-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_superuser_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-nerve}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./priv/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${POSTGRES_DB:-nerve}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Runtime app role — NEVER bypasses RLS (.docs/03).
+      DATABASE_URL: ecto://nerve_app:${NERVE_APP_DB_PW:-nerve_app_pw}@db:5432/${POSTGRES_DB:-nerve}
+      # Owner role — used only by the release entrypoint to run migrations.
+      OWNER_DATABASE_URL: ecto://nerve_owner:${NERVE_OWNER_DB_PW:-nerve_owner_pw}@db:5432/${POSTGRES_DB:-nerve}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?set SECRET_KEY_BASE}
+      PHX_HOST: ${PHX_HOST:-localhost}
+      NERVE_GLOBAL_TENANT_KEY: ${NERVE_GLOBAL_TENANT_KEY:?set NERVE_GLOBAL_TENANT_KEY}
+      NERVE_CLOAK_KEY: ${NERVE_CLOAK_KEY:?set NERVE_CLOAK_KEY}
+      SCORING_URL: http://sidecar:8001
+      PII_GATE_URL: http://sidecar:8001
+      BROWSER_POOL_URL: http://browser:8002
+      LLM_API_BASE: ${LLM_API_BASE:-https://api.anthropic.com}
+      LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY}
+      LLM_COMMENT_MODEL: ${LLM_COMMENT_MODEL:-claude-haiku-4-5}
+      LLM_MESSAGE_MODEL: ${LLM_MESSAGE_MODEL:-claude-opus-4-8}
+    networks: [internal]
+
+  sidecar:
+    build:
+      context: ./sidecar
+      dockerfile: Dockerfile
+      # Bake the same spaCy model the runtime loads (build + run must agree).
+      args:
+        SPACY_MODEL: ${SPACY_MODEL:-en_core_web_lg}
+    restart: unless-stopped
+    environment:
+      SPACY_MODEL: ${SPACY_MODEL:-en_core_web_lg}
+    networks: [internal]
+
+  browser:
+    build:
+      context: ./workers/browser
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      # Bind all interfaces INSIDE the container so the app reaches `browser:8002`
+      # over the internal network. The port is never published → still off-box safe.
+      # WORKER_TRUST_NETWORK is the explicit opt-in the worker requires for a 0.0.0.0 bind.
+      WORKER_HOST: 0.0.0.0
+      WORKER_TRUST_NETWORK: "1"
+      WORKER_SLOTS: ${WORKER_SLOTS:-4}
+      SESSIONS_DIR: /var/lib/nerve/sessions
+    volumes:
+      - sessions:/var/lib/nerve/sessions
+    networks: [internal]
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PHX_HOST: ${PHX_HOST:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [internal]
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  pgdata:
+  sessions:
+  caddy_data:
+  caddy_config:
