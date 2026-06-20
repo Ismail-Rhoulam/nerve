@@ -1,0 +1,174 @@
+defmodule Nerve.Discovery do
+  @moduledoc """
+  Suspect discovery — turns an ICP into scored suspects (the missing top of the
+  funnel). Leads with SIGNAL-BASED sourcing (harvest people engaging with the ICP's
+  seed posts/accounts/topics — "better moments, not bigger lists"), with people-search
+  as a fallback. Runs on a SEPARATE sourcing identity + rotating proxy (.docs/06),
+  under its own daily cap, well below LinkedIn limits.
+
+  Pipeline per candidate: dedup (the prospect_ref unique index) → LLM-classify the
+  public profile into Fit features (signal informs activity/intent) → `import_suspect`
+  → `score_fit`. Everything downstream of import already existed.
+  """
+  use Boundary,
+    deps: [
+      Nerve,
+      Nerve.Repo,
+      Nerve.Tenancy,
+      Nerve.Targeting,
+      Nerve.Prospects,
+      Nerve.Scoring,
+      Nerve.LLM,
+      Nerve.Events
+    ],
+    exports: [Client]
+
+  require Logger
+  alias Nerve.{Tenancy, Targeting, Prospects, Scoring, LLM, Events}
+  alias Nerve.Discovery.Client
+  alias Nerve.Tenancy.Tenant
+  alias Nerve.Targeting.ICP
+
+  @doc """
+  Runs discovery for one ICP. Harvests candidates from its signal sources up to the
+  remaining daily source budget, imports the fresh ones as Fit-scored suspects, and
+  returns a summary. `dry_run` flows to the worker (navigate but don't mutate).
+  """
+  @spec run(Tenant.t(), ICP.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def run(%Tenant{} = tenant, %ICP{} = icp, opts \\ []) do
+    budget = remaining_budget(tenant, icp)
+
+    if budget <= 0 do
+      {:ok, %{discovered: 0, imported: 0, skipped: 0, reason: :daily_cap_reached}}
+    else
+      dry_run = Keyword.get(opts, :dry_run, false)
+      candidates = harvest(tenant, icp, budget, dry_run)
+
+      {imported, skipped} =
+        candidates
+        |> Enum.take(budget)
+        |> Enum.reduce({0, 0}, fn candidate, {imp, skip} ->
+          case import_candidate(tenant, icp, candidate) do
+            :imported -> {imp + 1, skip}
+            :skipped -> {imp, skip + 1}
+          end
+        end)
+
+      Targeting.mark_sourced(tenant, icp)
+      {:ok, %{discovered: length(candidates), imported: imported, skipped: skipped}}
+    end
+  end
+
+  # --- Harvest across the ICP's signal sources (signal-based first) ----------
+  defp harvest(_tenant, %ICP{} = icp, budget, dry_run) do
+    session = icp.sourcing_session_id || "sourcing-#{icp.tenant_id}"
+    proxy = sourcing_proxy_url()
+    sig = icp.signals || %{}
+
+    per_source = max(1, div(budget, 3))
+
+    post_cands = for url <- list(sig["post_urls"]), do: {"post_engagers", %{"post_url" => url, "include" => ["commenters", "reactors"]}}
+    acct_cands = for url <- list(sig["account_urls"]), do: {"account_activity", %{"account_url" => url, "max_posts" => 5}}
+    search_cands = search_jobs(sig, icp.targeting)
+
+    (post_cands ++ acct_cands ++ search_cands)
+    |> Enum.flat_map(fn {method, params} ->
+      case Client.discover(method, session, proxy, params, per_source, dry_run) do
+        {:ok, %{"candidates" => cands}} ->
+          cands
+
+        {:error, reason} ->
+          Logger.warning("discovery #{method} failed: #{inspect(reason)}")
+          []
+      end
+    end)
+    |> Enum.uniq_by(&(&1["linkedin_url"]))
+  end
+
+  defp search_jobs(signals, targeting) do
+    case list(signals["topics"]) do
+      [] ->
+        []
+
+      topics ->
+        filters = %{
+          "title" => list((targeting || %{})["titles"]),
+          "industry" => list((targeting || %{})["industries"]),
+          "geo" => list((targeting || %{})["geos"])
+        }
+
+        [{"people_search", %{"keywords" => Enum.join(topics, " OR "), "filters" => filters}}]
+    end
+  end
+
+  # --- Import one candidate (dedup BEFORE insert to keep the tenant tx clean) -
+  defp import_candidate(_tenant, _icp, %{"linkedin_url" => url}) when not is_binary(url),
+    do: :skipped
+
+  defp import_candidate(tenant, %ICP{} = icp, candidate) do
+    ref = Tenancy.prospect_ref(tenant, candidate["linkedin_url"])
+
+    if Prospects.suspect_exists?(tenant, ref) do
+      :skipped
+    else
+      do_import_candidate(tenant, icp, candidate)
+    end
+  end
+
+  defp do_import_candidate(tenant, %ICP{} = icp, candidate) do
+    profile = %{
+      "full_name" => candidate["full_name"],
+      "title" => candidate["title"],
+      "company" => candidate["company"],
+      "headline" => candidate["headline"],
+      "location" => candidate["location"]
+    }
+
+    fit_features =
+      case LLM.classify_fit(profile, icp.targeting || %{}) do
+        {:ok, ff} -> Map.merge(ff, signal_features(candidate["signal"]))
+        {:error, _} -> signal_features(candidate["signal"])
+      end
+
+    attrs = %{
+      full_name: candidate["full_name"],
+      linkedin_url: candidate["linkedin_url"],
+      company_name: candidate["company"],
+      title: candidate["title"],
+      fit_features: fit_features
+    }
+
+    case Prospects.import_suspect(tenant, attrs) do
+      {:ok, prospect} ->
+        Scoring.score_fit(tenant, prospect)
+        :imported
+
+      {:error, %Ecto.Changeset{}} ->
+        :skipped
+    end
+  end
+
+  # The discovery signal directly informs activity + intent (they just engaged).
+  defp signal_features(%{"type" => type}) when type in ["commented", "reacted", "posted"],
+    do: %{"activity_level" => 1, "intent_signals" => 0.7}
+
+  defp signal_features(_), do: %{"activity_level" => 1, "intent_signals" => 0.3}
+
+  defp remaining_budget(tenant, %ICP{daily_source_cap: cap}) do
+    used = Events.count_since(tenant, "suspect_imported", start_of_today())
+    max(0, cap - used)
+  end
+
+  defp start_of_today do
+    DateTime.utc_now() |> DateTime.to_date() |> DateTime.new!(~T[00:00:00], "Etc/UTC")
+  end
+
+  defp sourcing_proxy_url do
+    seams = Application.fetch_env!(:nerve, :seams)
+    seams[:sourcing_proxy_url] || seams[:proxy_gateway_url]
+  end
+
+  defp list(nil), do: []
+  defp list(l) when is_list(l), do: l
+  defp list(_), do: []
+end

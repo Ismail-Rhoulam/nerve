@@ -1,0 +1,76 @@
+defmodule Nerve.DiscoveryTest do
+  @moduledoc """
+  Suspect discovery: ICP signals → worker harvest → LLM fit classification →
+  import + Fit-score, with dedup and the daily source cap. Worker `/discover` and
+  the scoring sidecar are stubbed; the PII gate + LLM use the suite's stubs.
+  """
+  use Nerve.DataCase, async: false
+
+  alias Nerve.{Discovery, Targeting, Prospects}
+
+  setup do
+    stub_scoring_fit(80, "priority")
+    tenant = tenant_fixture()
+
+    {:ok, icp} =
+      Targeting.create_icp(tenant, %{
+        name: "Growth leaders",
+        targeting: %{"titles" => ["head of growth"]},
+        signals: %{"post_urls" => ["https://www.linkedin.com/posts/abc"]},
+        daily_source_cap: 25
+      })
+
+    %{tenant: tenant, icp: icp}
+  end
+
+  defp stub_scoring_fit(score, band) do
+    Req.Test.stub(Nerve.Scoring.Client, fn conn ->
+      Req.Test.json(conn, %{"fit_score" => score, "band" => band, "contributions" => %{}})
+    end)
+  end
+
+  defp stub_discover(candidates) do
+    Req.Test.stub(Nerve.Discovery.Client, fn conn ->
+      Req.Test.json(conn, %{"ok" => true, "candidates" => candidates, "next_cursor" => nil})
+    end)
+  end
+
+  defp candidate(slug) do
+    %{
+      "linkedin_url" => "https://www.linkedin.com/in/#{slug}",
+      "full_name" => "Cand #{slug}",
+      "headline" => "Head of Growth at Acme",
+      "title" => "Head of Growth",
+      "company" => "Acme",
+      "location" => "Madrid, Spain",
+      "signal" => %{"type" => "commented", "source_url" => "https://www.linkedin.com/posts/abc", "detail" => nil}
+    }
+  end
+
+  test "discovers, fit-scores, and imports fresh suspects", %{tenant: t, icp: icp} do
+    stub_discover([candidate("a"), candidate("b")])
+
+    assert {:ok, %{imported: 2, skipped: 0}} = Discovery.run(t, icp)
+    prospects = Prospects.list(t)
+    assert length(prospects) == 2
+    assert Enum.all?(prospects, &(&1.fit_score == 80))
+  end
+
+  test "dedups already-discovered prospects on a second run", %{tenant: t, icp: icp} do
+    stub_discover([candidate("dup")])
+
+    assert {:ok, %{imported: 1}} = Discovery.run(t, icp)
+    assert {:ok, %{imported: 0, skipped: 1}} = Discovery.run(t, icp)
+    assert length(Prospects.list(t)) == 1
+  end
+
+  test "respects the daily source cap", %{tenant: t} do
+    {:ok, capped} =
+      Targeting.create_icp(t, %{name: "Capped", signals: %{"topics" => ["revops"]}, daily_source_cap: 1})
+
+    stub_discover([candidate("x"), candidate("y"), candidate("z")])
+
+    assert {:ok, %{imported: 1}} = Discovery.run(t, capped)
+    assert length(Prospects.list(t)) == 1
+  end
+end
