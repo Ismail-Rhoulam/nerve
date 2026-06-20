@@ -1,0 +1,34 @@
+<div class="min-h-full">
+  <nav class="border-b border-zinc-200 bg-white">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
+      <div class="flex items-center gap-6">
+        <.link navigate={~p"/"} class="flex items-center gap-2 font-bold text-zinc-900">
+          <span class="text-lg">⚡ Nerve</span>
+        </.link>
+        <div class="hidden gap-4 text-sm text-zinc-600 sm:flex">
+          <.link navigate={~p"/onboarding"} class="hover:text-zinc-900">ICP</.link>
+          <.link navigate={~p"/queue"} class="hover:text-zinc-900">Action queue</.link>
+          <.link navigate={~p"/approvals"} class="hover:text-zinc-900">Approvals</.link>
+          <.link navigate={~p"/log"} class="hover:text-zinc-900">Log event</.link>
+          <.link navigate={~p"/prospects"} class="hover:text-zinc-900">Prospects</.link>
+        </div>
+      </div>
+      <div class="flex items-center gap-3 text-sm">
+        <span :if={@current_user} class="text-zinc-500">{@current_user.email}</span>
+        <.link
+          :if={@current_user}
+          href={~p"/logout"}
+          method="delete"
+          class="text-zinc-600 hover:text-zinc-900"
+        >
+          Log out
+        </.link>
+      </div>
+    </div>
+  </nav>
+
+  <main class="mx-auto max-w-7xl px-4 py-8">
+    <.flash_group flash={@flash} />
+    {@inner_content}
+  </main>
+</div>

@@ -1,0 +1,6 @@
+defmodule NerveWeb.ErrorJSON do
+  # Renders {"errors": {"detail": "Not Found"}} etc. from the status code.
+  def render(template, _assigns) do
+    %{errors: %{detail: Phoenix.Controller.status_message_from_template(template)}}
+  end
+end

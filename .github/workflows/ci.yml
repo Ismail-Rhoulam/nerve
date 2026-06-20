@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The whole point of CI here is governance-by-architecture (.docs/03, .docs/02):
+# a Plane A table without forced RLS, a cross-context boundary breach, a forbidden
+# managed dependency, or a hardcoded DSN must FAIL THE BUILD — not be caught in review.
+jobs:
+  invariant-guards:
+    name: Architecture invariant guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Forbidden-dependency guard (no managed services / second datastore / external queue)
+        run: >-
+          python3 priv/ci/guard_runner.py forbidden-dependency-guard.py
+          'mix.exs' 'mix.lock' '**/package.json' '**/package-lock.json'
+          '**/requirements.txt' '**/pyproject.toml' 'docker-compose*.yml' 'compose*.yml'
+
+      - name: Forced-RLS guard on Plane A migrations
+        run: python3 priv/ci/guard_runner.py rls-migration-guard.py 'priv/repo/migrations/*.exs'
+
+      - name: No hardcoded DSN / tenant-in-memory (.docs/06 cell-ready invariants)
+        run: |
+          set -euo pipefail
+          # The app must resolve its DB target through config/the routing table, never a literal DSN in lib/.
+          if git grep -nE 'ecto://[a-z_]+:[^@]+@' -- 'lib/**/*.ex' ; then
+            echo "Hardcoded DSN found in lib/ — resolve via runtime config / routing table."; exit 1
+          fi
+          echo "OK — no hardcoded DSNs in application code."
+
+  elixir:
+    name: Elixir — compile (warnings-as-errors), format, credo, RLS + isolation tests
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: timescale/timescaledb:2.17.2-pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27.2"
+          elixir-version: "1.18.1"
+
+      - name: Bootstrap roles + extension + test DB (mirrors priv/postgres/init)
+        run: |
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE nerve_owner LOGIN PASSWORD 'nerve_owner_pw' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+          CREATE ROLE nerve_app   LOGIN PASSWORD 'nerve_app_pw'   NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+          CREATE DATABASE nerve_test OWNER nerve_owner;
+          GRANT CONNECT ON DATABASE nerve_test TO nerve_app;
+          SQL
+          psql -h 127.0.0.1 -U postgres -d nerve_test -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS timescaledb;
+          ALTER SCHEMA public OWNER TO nerve_owner;
+          GRANT USAGE ON SCHEMA public TO nerve_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE nerve_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO nerve_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE nerve_owner IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO nerve_app;
+          SQL
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
+          restore-keys: ${{ runner.os }}-mix-
+
+      - run: mix deps.get
+      - run: mix deps.compile
+      - name: Compile with warnings-as-errors (a boundary breach fails here)
+        run: mix compile --warnings-as-errors
+      - run: mix format --check-formatted
+      - run: mix credo --strict
+      - name: Migrate as OWNER, then run tests as nerve_app (RLS enforced)
+        run: |
+          NERVE_DB_ROLE=owner mix ecto.migrate
+          mix test
+
+  sidecar:
+    name: Python sidecar — build + pytest (PII Gate + scoring)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build sidecar image and run its test suite
+        run: |
+          docker build -t nerve-sidecar:ci sidecar/
+          docker run --rm nerve-sidecar:ci pytest -q
+
+  browser:
+    name: Node browser worker — build + vitest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+        working-directory: workers/browser
+      - run: npm test
+        working-directory: workers/browser
