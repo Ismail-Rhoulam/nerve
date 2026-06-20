@@ -1,0 +1,8 @@
+node_modules
+dist
+test
+*.test.ts
+vitest.config.ts
+traces
+shots
+.DS_Store

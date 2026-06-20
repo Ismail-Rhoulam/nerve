@@ -1,0 +1,258 @@
+/**
+ * types.ts — the HTTP contract between Elixir `BrowserOps` and this worker.
+ *
+ * These zod schemas are the single source of truth for request/response shape.
+ * The worker is THIN: it validates, performs exactly one atomic browser action,
+ * and reports events. No cap/window/cadence logic lives here — that is Elixir's
+ * job (see .docs/05-safety.md). A schema-invalid request is a 422, never a guess.
+ */
+
+import { z } from "zod";
+
+/** The five atomic actions the worker can perform. One /execute call = one action. */
+export const ActionSchema = z.enum([
+  "profile_view",
+  "follow",
+  "like",
+  "comment",
+  "connection_request",
+]);
+export type Action = z.infer<typeof ActionSchema>;
+
+/**
+ * Action-specific params. Elixir assembles these; the worker only consumes them.
+ * Kept permissive at the envelope level (passthrough) so a new param does not
+ * require a worker deploy, but the fields each action reads are validated inside
+ * the action module (see resolveTarget / requireField in actions/*).
+ */
+export const ParamsSchema = z
+  .object({
+    /** Canonical LinkedIn profile URL — used by profile_view, follow, connection_request. */
+    profile_url: z.string().url().optional(),
+    /** Canonical LinkedIn post/activity URL — used by like, comment. */
+    post_url: z.string().url().optional(),
+    /** Already-human-approved comment text. The worker only types it; never drafts. */
+    comment_body: z.string().min(1).max(3000).optional(),
+    /** Optional connection-request note (also human-approved upstream). */
+    note: z.string().max(300).optional(),
+    /**
+     * Elixir-decided base safety delay (ms) applied (with jitter) before the act.
+     * The worker honors it; it does NOT compute pacing. Bounded to keep a single
+     * action inside its window — Elixir owns the real randomized spacing.
+     */
+    delay_ms: z.number().int().min(0).max(120_000).optional(),
+    /**
+     * Geo emulation that MUST match the proxy's geography (a US IP with
+     * Europe/Berlin is the inconsistency that flags accounts). Elixir derives
+     * this from the proxy assignment; the worker never hardcodes it.
+     */
+    locale: z.string().min(2).max(35).optional(),
+    timezone_id: z.string().min(1).max(64).optional(),
+  })
+  .passthrough();
+export type Params = z.infer<typeof ParamsSchema>;
+
+/**
+ * POST /execute request body. `proxy_url` is the gateway endpoint that pins this
+ * user's dedicated residential IP (never shared across users). `dry_run` does
+ * everything except the final mutating click — for the pilot / Wizard-of-Oz.
+ */
+export const ExecuteRequestSchema = z.object({
+  action: ActionSchema,
+  user_id: z.string().min(1),
+  params: ParamsSchema.default({}),
+  proxy_url: z.string().min(1),
+  dry_run: z.boolean().default(false),
+});
+export type ExecuteRequest = z.infer<typeof ExecuteRequestSchema>;
+
+/** Session-health verdict produced by the health-check before any action runs. */
+export const SessionHealthSchema = z.enum(["ok", "expired", "challenged"]);
+export type SessionHealth = z.infer<typeof SessionHealthSchema>;
+
+/** A Plane-B-bound event the worker emits for Elixir to persist (after the PII Gate). */
+export interface WorkerEvent {
+  event_type: string;
+  payload: Record<string, unknown>;
+}
+
+/** Success response: the action ran (or was simulated under dry_run). */
+export interface ExecuteOkResponse {
+  ok: true;
+  session_health: "ok";
+  result: Record<string, unknown>;
+  events: WorkerEvent[];
+}
+
+/**
+ * Re-auth response: the hydrated session was expired/challenged. NO action was
+ * taken and NO state was mutated — Elixir routes to the graceful re-auth path.
+ */
+export interface ExecuteReauthResponse {
+  ok: false;
+  session_health: "expired" | "challenged";
+  reauth_required: true;
+}
+
+export type ExecuteResponse = ExecuteOkResponse | ExecuteReauthResponse;
+
+/**
+ * Action-failure response (HTTP 502). NOT a re-auth and NOT a success — the
+ * session was healthy but the action itself failed (e.g. selector drift, target
+ * gone, timeout). Elixir routes this to an Oban retry, distinct from the re-auth
+ * path. The browser is already torn down by runAction's finally before this returns.
+ */
+export interface ExecuteFailedResponse {
+  ok: false;
+  session_health: "ok";
+  failed: true;
+  error: string;
+  events: WorkerEvent[];
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Discovery (sourcing seam) — POST /discover
+ *
+ * Discovery is READ-ONLY: it navigates LinkedIn under a SEPARATE sourcing
+ * identity (its own storageState) and a SEPARATE rotating-residential proxy
+ * (.docs/06 — prospect gathering NEVER uses the per-user warming session/proxy),
+ * harvests PUBLIC profile fields off a result/engagement surface, and returns
+ * candidates. It NEVER clicks a mutating control, never scores, never dedups —
+ * all of that is Elixir's job (.docs/03, .docs/04). The worker stays thin.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** The three sourcing surfaces the worker can harvest. */
+export const DiscoverMethodSchema = z.enum(["post_engagers", "account_activity", "people_search"]);
+export type DiscoverMethod = z.infer<typeof DiscoverMethodSchema>;
+
+/** Which engagement lists to harvest for `post_engagers`. */
+export const EngagerIncludeSchema = z.enum(["commenters", "reactors"]);
+export type EngagerInclude = z.infer<typeof EngagerIncludeSchema>;
+
+/** `post_engagers` params — a single post URL → its commenters and/or reactors. */
+export const PostEngagersParamsSchema = z.object({
+  post_url: z.string().url(),
+  include: z.array(EngagerIncludeSchema).min(1).default(["commenters", "reactors"]),
+});
+export type PostEngagersParams = z.infer<typeof PostEngagersParamsSchema>;
+
+/** `account_activity` params — an account's recent posts → the people who engaged. */
+export const AccountActivityParamsSchema = z.object({
+  account_url: z.string().url(),
+  /** How many recent posts to inspect. Surgical, low volume — bounded hard. */
+  max_posts: z.number().int().min(1).max(20).default(3),
+});
+export type AccountActivityParams = z.infer<typeof AccountActivityParamsSchema>;
+
+/** Free-text + structured ICP filters for `people_search`. */
+export const PeopleSearchFiltersSchema = z
+  .object({
+    title: z.array(z.string()).default([]),
+    industry: z.array(z.string()).default([]),
+    geo: z.array(z.string()).default([]),
+    company_size: z.array(z.string()).default([]),
+  })
+  .default({});
+export type PeopleSearchFilters = z.infer<typeof PeopleSearchFiltersSchema>;
+
+/** `people_search` params — keywords + filters that map onto LinkedIn search facets. */
+export const PeopleSearchParamsSchema = z.object({
+  keywords: z.string().min(1),
+  filters: PeopleSearchFiltersSchema,
+});
+export type PeopleSearchParams = z.infer<typeof PeopleSearchParamsSchema>;
+
+/**
+ * Discriminated union on `method`, so each method validates its OWN params shape.
+ * A body whose params don't match its method is a 422, never a guess.
+ */
+export const DiscoverRequestSchema = z.discriminatedUnion("method", [
+  z.object({
+    method: z.literal("post_engagers"),
+    session_id: z.string().min(1),
+    proxy_url: z.string().min(1),
+    params: PostEngagersParamsSchema,
+    max: z.number().int().min(1).max(500).default(50),
+    dry_run: z.boolean().default(false),
+  }),
+  z.object({
+    method: z.literal("account_activity"),
+    session_id: z.string().min(1),
+    proxy_url: z.string().min(1),
+    params: AccountActivityParamsSchema,
+    max: z.number().int().min(1).max(500).default(50),
+    dry_run: z.boolean().default(false),
+  }),
+  z.object({
+    method: z.literal("people_search"),
+    session_id: z.string().min(1),
+    proxy_url: z.string().min(1),
+    params: PeopleSearchParamsSchema,
+    max: z.number().int().min(1).max(500).default(50),
+    dry_run: z.boolean().default(false),
+  }),
+]);
+export type DiscoverRequest = z.infer<typeof DiscoverRequestSchema>;
+
+/** The signal that explains WHY a candidate surfaced (Elixir scores on this). */
+export const CandidateSignalTypeSchema = z.enum(["commented", "reacted", "posted", "search_match"]);
+export type CandidateSignalType = z.infer<typeof CandidateSignalTypeSchema>;
+
+export interface CandidateSignal {
+  type: CandidateSignalType;
+  /** The post/account/search URL the candidate surfaced from (provenance). */
+  source_url: string | null;
+  /** Free-text detail (e.g. the reaction kind, or the search facet matched). */
+  detail: string | null;
+}
+
+/**
+ * A harvested candidate. PUBLIC profile fields ONLY — the worker carries no
+ * scores and no dedup state (Elixir's Prospects/Scoring contexts own those).
+ * Every field except linkedin_url is nullable: the public surface is partial and
+ * the worker reports what it could read rather than fabricating.
+ */
+export interface Candidate {
+  linkedin_url: string;
+  full_name: string | null;
+  headline: string | null;
+  title: string | null;
+  company: string | null;
+  location: string | null;
+  signal: CandidateSignal;
+}
+
+/** Success response: the sourcing session was healthy and candidates were harvested. */
+export interface DiscoverOkResponse {
+  ok: true;
+  session_health: "ok";
+  candidates: Candidate[];
+  /** Opaque pagination cursor for the next page, or null when exhausted/capped. */
+  next_cursor: string | null;
+}
+
+/**
+ * Re-auth response: the sourcing session was expired/challenged. NO scrape was
+ * performed and NO state mutated — Elixir routes the sourcing identity to re-auth.
+ */
+export interface DiscoverReauthResponse {
+  ok: false;
+  session_health: "expired" | "challenged";
+  reauth_required: true;
+}
+
+export type DiscoverResponse = DiscoverOkResponse | DiscoverReauthResponse;
+
+/** GET /metrics — the two numbers .docs/05-safety.md mandates from day one. */
+export interface MetricsResponse {
+  queue_depth: number;
+  slot_utilization: number;
+  slots_total: number;
+  slots_busy: number;
+}
+
+/** GET /health. */
+export interface HealthResponse {
+  status: "ok";
+  slots: number;
+}

@@ -1,0 +1,168 @@
+/**
+ * server.test.ts — the HTTP contract Elixir BrowserOps depends on:
+ *   GET  /health   -> {status:"ok", slots:N}
+ *   GET  /metrics  -> {queue_depth, slot_utilization, slots_total, slots_busy}
+ *   POST /execute  -> 200 success | 200 reauth | 422 schema-invalid | 502 action-failed
+ * Uses Fastify's `.inject` (no real socket) and the mock launcher (no real browser).
+ */
+
+import { describe, it, expect } from "vitest";
+import { assertLoopbackHost, buildServer, type ServerConfig } from "../src/server.js";
+import { makeMockLauncher, type MockOptions } from "./mockPlaywright.js";
+
+function makeApp(slots = 4, mockOpts: MockOptions = {}) {
+  const { launcher } = makeMockLauncher(mockOpts);
+  const config: ServerConfig = {
+    slots,
+    host: "127.0.0.1",
+    port: 0,
+    launcher,
+    sessionPath: (userId) => `/tmp/test-sessions/${userId}.json`,
+  };
+  return buildServer(config);
+}
+
+const validBody = {
+  action: "like",
+  user_id: "user-1",
+  proxy_url: "http://u:p@gw.example.com:8000",
+  params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
+  dry_run: true,
+};
+
+describe("loopback bind guard (two-seams law, fail closed)", () => {
+  it("permits loopback hosts", () => {
+    expect(() => assertLoopbackHost("127.0.0.1")).not.toThrow();
+    expect(() => assertLoopbackHost("::1")).not.toThrow();
+    expect(() => assertLoopbackHost("localhost")).not.toThrow();
+  });
+
+  it("refuses a public interface", () => {
+    expect(() => assertLoopbackHost("0.0.0.0")).toThrow(/two-seams/);
+    expect(() => assertLoopbackHost("192.168.1.10")).toThrow();
+    expect(() => assertLoopbackHost("::")).toThrow();
+  });
+});
+
+describe("GET /health", () => {
+  it("returns status ok and the slot count", async () => {
+    const app = makeApp(4);
+    const res = await app.inject({ method: "GET", url: "/health" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "ok", slots: 4 });
+    await app.close();
+  });
+});
+
+describe("GET /metrics", () => {
+  it("exposes queue_depth, slot_utilization, slots_total, slots_busy", async () => {
+    const app = makeApp(4);
+    const res = await app.inject({ method: "GET", url: "/metrics" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      queue_depth: 0,
+      slot_utilization: 0,
+      slots_total: 4,
+      slots_busy: 0,
+    });
+    await app.close();
+  });
+});
+
+describe("POST /execute — schema validation", () => {
+  it("422 on a missing required field", async () => {
+    const app = makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { action: "like", user_id: "user-1" }, // no proxy_url
+    });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error).toBe("invalid_request");
+    await app.close();
+  });
+
+  it("422 on an unknown action value", async () => {
+    const app = makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { ...validBody, action: "endorse_skill" },
+    });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
+
+  it("422 on a non-URL profile/post param", async () => {
+    const app = makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { ...validBody, params: { post_url: "not-a-url" } },
+    });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
+});
+
+describe("POST /execute — contract shapes", () => {
+  it("200 success shape on a healthy dry_run", async () => {
+    const app = makeApp(4, { authedVisible: true, controlsVisible: true });
+    const res = await app.inject({ method: "POST", url: "/execute", payload: validBody });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.ok).toBe(true);
+    expect(body.session_health).toBe("ok");
+    expect(Array.isArray(body.events)).toBe(true);
+    expect(body.result.action).toBe("like");
+    expect(body.result.clicked).toBe(false); // dry_run
+    await app.close();
+  });
+
+  it("200 reauth shape on an expired session (no action taken)", async () => {
+    const app = makeApp(4, { healthUrl: "https://www.linkedin.com/login", authedVisible: false });
+    const res = await app.inject({ method: "POST", url: "/execute", payload: validBody });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      ok: false,
+      session_health: "expired",
+      reauth_required: true,
+    });
+    await app.close();
+  });
+
+  it("502 failed shape when the action throws (selector drift)", async () => {
+    const app = makeApp(4, { authedVisible: true, controlsVisible: false });
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { ...validBody, dry_run: false },
+    });
+    expect(res.statusCode).toBe(502);
+    const body = res.json();
+    expect(body.ok).toBe(false);
+    expect(body.failed).toBe(true);
+    expect(body.session_health).toBe("ok");
+    expect(body.events[0].event_type).toBe("action_failed");
+    await app.close();
+  });
+});
+
+describe("POST /execute — defaults", () => {
+  it("dry_run defaults to false and params to {}", async () => {
+    const app = makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: {
+        action: "profile_view",
+        user_id: "user-2",
+        proxy_url: "http://u:p@gw.example.com:8000",
+        params: { profile_url: "https://www.linkedin.com/in/someone/" },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().ok).toBe(true);
+    await app.close();
+  });
+});

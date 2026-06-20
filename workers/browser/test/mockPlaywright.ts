@@ -1,0 +1,167 @@
+/**
+ * mockPlaywright.ts — an in-memory fake of the narrow Playwright surface the
+ * worker uses. Lets tests drive runAction/the server WITHOUT a real browser or
+ * any contact with linkedin.com. Records what was clicked/typed/saved so tests
+ * can assert "no action taken on a dead session", proxy pinning, save-roundtrip.
+ */
+
+import type {
+  BrowserContextLike,
+  BrowserLauncher,
+  BrowserLike,
+  LocatorLike,
+  PageLike,
+  PlaywrightProxy,
+} from "../src/session.js";
+
+export interface MockLog {
+  clicks: number;
+  typed: string[];
+  navigations: string[];
+  storageSaves: { path: string; indexedDB?: boolean }[];
+  contextClosed: boolean;
+  browserClosed: boolean;
+  launchedWith?: { storageStatePath: string; proxy: PlaywrightProxy; locale: string; timezoneId: string };
+  newContextWith?: { storageState?: string; proxy?: PlaywrightProxy };
+}
+
+export interface MockOptions {
+  /** URL the feed health-probe "redirects" to. Defaults to the authed feed. */
+  healthUrl?: string;
+  /** Whether the authed probe element is visible (drives expired vs ok). */
+  authedVisible?: boolean;
+  /** Whether action buttons/boxes are visible (drives "selector drift" failures). */
+  controlsVisible?: boolean;
+}
+
+class MockLocator implements LocatorLike {
+  constructor(
+    private readonly log: MockLog,
+    private readonly visible: boolean,
+  ) {}
+  first(): LocatorLike {
+    return this;
+  }
+  async isVisible(): Promise<boolean> {
+    return this.visible;
+  }
+  async click(): Promise<void> {
+    this.log.clicks += 1;
+  }
+  async pressSequentially(text: string): Promise<void> {
+    this.log.typed.push(text);
+  }
+  async fill(text: string): Promise<void> {
+    this.log.typed.push(text);
+  }
+  // Read-only harvesting primitives — the execute-path mock surfaces none.
+  async count(): Promise<number> {
+    return 0;
+  }
+  async all(): Promise<LocatorLike[]> {
+    return [];
+  }
+  locator(_selector: string): LocatorLike {
+    return this;
+  }
+  async textContent(): Promise<string | null> {
+    return null;
+  }
+  async getAttribute(_name: string): Promise<string | null> {
+    return null;
+  }
+}
+
+class MockPage implements PageLike {
+  private currentUrl: string;
+  constructor(
+    private readonly log: MockLog,
+    private readonly opts: Required<MockOptions>,
+  ) {
+    this.currentUrl = "about:blank";
+  }
+  async goto(url: string): Promise<unknown> {
+    this.log.navigations.push(url);
+    // The health probe navigates to /feed/; emulate the configured redirect.
+    this.currentUrl = url.includes("/feed/") ? this.opts.healthUrl : url;
+    return null;
+  }
+  url(): string {
+    return this.currentUrl;
+  }
+  async waitForTimeout(): Promise<void> {
+    // Instant in tests — no real waiting.
+  }
+  getByRole(_role: string, _opts?: { name?: string | RegExp }): LocatorLike {
+    return new MockLocator(this.log, this.opts.controlsVisible);
+  }
+  locator(_selector: string): LocatorLike {
+    // The authed probe visibility is driven separately from action controls.
+    return new MockLocator(this.log, this.opts.authedVisible);
+  }
+}
+
+class MockContext implements BrowserContextLike {
+  constructor(
+    private readonly log: MockLog,
+    private readonly opts: Required<MockOptions>,
+  ) {}
+  async newPage(): Promise<PageLike> {
+    return new MockPage(this.log, this.opts);
+  }
+  setDefaultTimeout(): void {
+    /* no-op */
+  }
+  async storageState(opts: { path: string; indexedDB?: boolean }): Promise<unknown> {
+    this.log.storageSaves.push({ path: opts.path, ...(opts.indexedDB !== undefined ? { indexedDB: opts.indexedDB } : {}) });
+    return null;
+  }
+  async close(): Promise<void> {
+    this.log.contextClosed = true;
+  }
+}
+
+class MockBrowser implements BrowserLike {
+  constructor(
+    private readonly log: MockLog,
+    private readonly opts: Required<MockOptions>,
+  ) {}
+  async newContext(opts: { storageState?: string; proxy?: PlaywrightProxy }): Promise<BrowserContextLike> {
+    this.log.newContextWith = {
+      ...(opts.storageState !== undefined ? { storageState: opts.storageState } : {}),
+      ...(opts.proxy !== undefined ? { proxy: opts.proxy } : {}),
+    };
+    return new MockContext(this.log, this.opts);
+  }
+  async close(): Promise<void> {
+    this.log.browserClosed = true;
+  }
+}
+
+export function makeMockLauncher(options: MockOptions = {}): { launcher: BrowserLauncher; log: MockLog } {
+  const opts: Required<MockOptions> = {
+    healthUrl: options.healthUrl ?? "https://www.linkedin.com/feed/",
+    authedVisible: options.authedVisible ?? true,
+    controlsVisible: options.controlsVisible ?? true,
+  };
+  const log: MockLog = {
+    clicks: 0,
+    typed: [],
+    navigations: [],
+    storageSaves: [],
+    contextClosed: false,
+    browserClosed: false,
+  };
+  const launcher: BrowserLauncher = {
+    async launch(launchOpts) {
+      log.launchedWith = {
+        storageStatePath: launchOpts.storageStatePath,
+        proxy: launchOpts.proxy,
+        locale: launchOpts.locale,
+        timezoneId: launchOpts.timezoneId,
+      };
+      return new MockBrowser(log, opts);
+    },
+  };
+  return { launcher, log };
+}
