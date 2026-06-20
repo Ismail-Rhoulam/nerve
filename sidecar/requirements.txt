@@ -1,0 +1,25 @@
+# Nerve sidecar — pinned runtime + test dependencies.
+# Localhost-only FastAPI service: PII Gate + Fit/Warmth scoring.
+# No managed services, no datastore client, no external queue (architecture law).
+
+# --- Web framework + server ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+
+# --- PII Gate (NER) ---
+# presidio-analyzer pinned to the version verified in the skill (2026-03-15).
+# spaCy is its NER engine; the model is downloaded in the Dockerfile.
+presidio-analyzer==2.2.362
+spacy==3.8.7
+
+# --- Scoring (v0 rules now; trained model later, same interface) ---
+# scikit-learn + numpy are vendored libs for the future ModelScorer swap.
+scikit-learn==1.5.2
+numpy==1.26.4
+
+# --- HTTP client (TestClient transport; Elixir calls over localhost) ---
+httpx==0.28.1
+
+# --- Tests ---
+pytest==8.3.4
