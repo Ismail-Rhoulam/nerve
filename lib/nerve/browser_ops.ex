@@ -11,7 +11,6 @@ defmodule Nerve.BrowserOps do
   """
   use Boundary, deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Events, Nerve.Prospects], exports: []
 
-  require Logger
   alias Nerve.Events
   alias Nerve.Tenancy.Tenant
   alias Nerve.Prospects.Prospect
