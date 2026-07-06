@@ -1,8 +1,6 @@
 defmodule NerveWeb.OnboardingLive do
   @moduledoc """
-  Onboarding: the operator defines their ICP — the Fit filters (who) and the signal
-  sources (where to find them). This is the input to suspect discovery; saving it
-  lets Nerve start sourcing scored suspects from LinkedIn.
+  Onboarding: operators define ICP filters and signal sources for suspect discovery.
   """
   use NerveWeb, :live_view
 
@@ -18,35 +16,41 @@ defmodule NerveWeb.OnboardingLive do
   end
 
   @impl true
-  def handle_event("save", %{"icp" => p}, socket) do
+  def handle_event("save", %{"icp" => params}, socket) do
     tenant = socket.assigns.current_tenant
 
     attrs = %{
-      name: p["name"],
+      name: params["name"],
       targeting: %{
-        "titles" => to_list(p["titles"]),
-        "seniority" => blank_to_nil(p["seniority"]),
-        "industries" => to_list(p["industries"]),
-        "geos" => to_list(p["geos"]),
-        "company_size_bands" => to_list(p["company_size_bands"])
+        "titles" => to_list(params["titles"]),
+        "seniority" => blank_to_nil(params["seniority"]),
+        "industries" => to_list(params["industries"]),
+        "geos" => to_list(params["geos"]),
+        "company_size_bands" => to_list(params["company_size_bands"])
       },
       signals: %{
-        "post_urls" => to_list(p["post_urls"]),
-        "account_urls" => to_list(p["account_urls"]),
-        "topics" => to_list(p["topics"])
+        "post_urls" => to_list(params["post_urls"]),
+        "account_urls" => to_list(params["account_urls"]),
+        "topics" => to_list(params["topics"])
       },
-      daily_source_cap: parse_int(p["daily_source_cap"], 25)
+      daily_source_cap: parse_int(params["daily_source_cap"], 25)
     }
 
     case Targeting.create_icp(tenant, attrs) do
       {:ok, _icp} ->
         {:noreply,
          socket
-         |> put_flash(:info, "ICP saved — Nerve will start finding matching suspects from your signals.")
+         |> put_flash(
+           :info,
+           "ICP saved - Nerve will start finding matching suspects from your signals."
+         )
          |> assign(existing: Targeting.list_active(tenant), form: to_form(%{}, as: "icp"))}
 
       {:error, changeset} ->
-        {:noreply, socket |> put_flash(:error, error_summary(changeset)) |> assign(form: to_form(changeset, as: "icp"))}
+        {:noreply,
+         socket
+         |> put_flash(:error, error_summary(changeset))
+         |> assign(form: to_form(changeset, as: "icp"))}
     end
   end
 
@@ -55,75 +59,138 @@ defmodule NerveWeb.OnboardingLive do
     ~H"""
     <.header>
       Define your ICP
-      <:subtitle>Who to target (fit) and where to find them (signals). Nerve sources suspects from these.</:subtitle>
+      <:subtitle>
+        Who to target, where to find signals, and how many suspects to source per day.
+      </:subtitle>
     </.header>
 
-    <.form for={@form} phx-submit="save" class="mt-6 grid gap-6 lg:grid-cols-2">
-      <div class="space-y-4">
-        <h3 class="text-sm font-semibold text-zinc-700">Who — fit filters</h3>
+    <.form for={@form} phx-submit="save" class="grid gap-6 xl:grid-cols-[1fr_1fr_0.7fr]">
+      <section class="nerve-panel space-y-4 p-5">
+        <div class="flex items-center gap-3">
+          <span class="flex size-10 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+            <.icon name="hero-user-group" class="size-5" />
+          </span>
+          <div>
+            <h3 class="font-semibold text-zinc-950">Who</h3>
+            <p class="text-sm text-zinc-600">Fit filters for the ideal customer profile.</p>
+          </div>
+        </div>
+
         <.input field={@form[:name]} label="Campaign name" required />
-        <.input field={@form[:titles]} label="Target titles (comma-separated)" placeholder="Head of Growth, VP Marketing, CMO" />
-        <.input field={@form[:seniority]} type="select" label="Minimum seniority"
-          prompt="Any" options={[{"C-level / owner", "c_level"}, {"VP", "vp"}, {"Director", "director"}, {"Manager", "manager"}, {"IC", "ic"}]} />
-        <.input field={@form[:industries]} label="Industries (comma-separated)" placeholder="SaaS, Fintech" />
-        <.input field={@form[:geos]} label="Geographies (comma-separated)" placeholder="Spain, UK" />
-        <.input field={@form[:company_size_bands]} label="Company size bands (comma-separated)" placeholder="11–50, 51–200" />
-      </div>
+        <.input
+          field={@form[:titles]}
+          label="Target titles"
+          placeholder="Head of Growth, VP Marketing, CMO"
+        />
+        <.input
+          field={@form[:seniority]}
+          type="select"
+          label="Minimum seniority"
+          prompt="Any"
+          options={[
+            {"C-level / owner", "c_level"},
+            {"VP", "vp"},
+            {"Director", "director"},
+            {"Manager", "manager"},
+            {"IC", "ic"}
+          ]}
+        />
+        <.input field={@form[:industries]} label="Industries" placeholder="SaaS, Fintech" />
+        <.input field={@form[:geos]} label="Geographies" placeholder="Spain, UK" />
+        <.input
+          field={@form[:company_size_bands]}
+          label="Company size bands"
+          placeholder="11-50, 51-200"
+        />
+      </section>
 
-      <div class="space-y-4">
-        <h3 class="text-sm font-semibold text-zinc-700">Where — signal sources</h3>
-        <p class="text-xs text-zinc-500">Nerve harvests people <em>engaging</em> with these — warmer than a cold title list.</p>
-        <.input field={@form[:post_urls]} type="textarea" rows="2" label="Seed post URLs (one per line)" />
-        <.input field={@form[:account_urls]} type="textarea" rows="2" label="Seed account/company URLs (one per line)" />
-        <.input field={@form[:topics]} label="Topics / keywords (comma-separated)" placeholder="product-led growth, RevOps" />
-        <.input field={@form[:daily_source_cap]} type="number" label="Max new suspects / day" value="25" />
-        <.button type="submit" class="w-full justify-center">Save ICP &amp; start sourcing</.button>
-      </div>
+      <section class="nerve-panel space-y-4 p-5">
+        <div class="flex items-center gap-3">
+          <span class="flex size-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+            <.icon name="hero-signal" class="size-5" />
+          </span>
+          <div>
+            <h3 class="font-semibold text-zinc-950">Where</h3>
+            <p class="text-sm text-zinc-600">Signal sources that reveal warmer prospects.</p>
+          </div>
+        </div>
+
+        <.input field={@form[:post_urls]} type="textarea" rows="3" label="Seed post URLs" />
+        <.input
+          field={@form[:account_urls]}
+          type="textarea"
+          rows="3"
+          label="Seed account/company URLs"
+        />
+        <.input
+          field={@form[:topics]}
+          label="Topics / keywords"
+          placeholder="product-led growth, RevOps"
+        />
+        <.input
+          field={@form[:daily_source_cap]}
+          type="number"
+          label="Max new suspects / day"
+          value="25"
+        />
+        <.button type="submit" class="w-full">
+          <.icon name="hero-check" class="size-4" /> Save ICP & start sourcing
+        </.button>
+      </section>
+
+      <aside class="nerve-panel p-5">
+        <p class="nerve-kicker">Active ICPs</p>
+        <div
+          :if={@existing == []}
+          class="mt-4 rounded-lg border border-dashed border-zinc-300 p-4 text-sm text-zinc-500"
+        >
+          No active ICP yet.
+        </div>
+        <ul :if={@existing != []} class="mt-4 space-y-3 text-sm">
+          <li :for={icp <- @existing} class="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+            <p class="font-semibold text-zinc-950">{icp.name}</p>
+            <p class="mt-1 text-xs text-zinc-500">
+              cap {icp.daily_source_cap}/day - {source_count(icp)} signal sources
+            </p>
+          </li>
+        </ul>
+      </aside>
     </.form>
-
-    <div :if={@existing != []} class="mt-8">
-      <h3 class="mb-2 text-sm font-semibold text-zinc-700">Active ICPs</h3>
-      <ul class="text-sm text-zinc-600">
-        <li :for={icp <- @existing} class="border-b border-zinc-100 py-2">
-          {icp.name} · cap {icp.daily_source_cap}/day · {source_count(icp)} signal sources
-        </li>
-      </ul>
-    </div>
     """
   end
 
   defp to_list(nil), do: []
 
-  defp to_list(s) when is_binary(s) do
-    s
+  defp to_list(value) when is_binary(value) do
+    value
     |> String.split([",", "\n"], trim: true)
     |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
   end
 
   defp blank_to_nil(""), do: nil
-  defp blank_to_nil(s), do: s
+  defp blank_to_nil(value), do: value
 
-  defp parse_int(s, default) do
-    case Integer.parse(to_string(s)) do
-      {n, _} -> n
+  defp parse_int(value, default) do
+    case Integer.parse(to_string(value)) do
+      {number, _} -> number
       :error -> default
     end
   end
 
   defp source_count(icp) do
-    s = icp.signals || %{}
-    Enum.sum(for k <- ~w(post_urls account_urls topics), do: length(s[k] || []))
+    signals = icp.signals || %{}
+    Enum.sum(for key <- ~w(post_urls account_urls topics), do: length(signals[key] || []))
   end
 
   defp error_summary(changeset) do
     changeset
-    |> Ecto.Changeset.traverse_errors(fn {msg, _} -> msg end)
-    |> Enum.map(fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
+    |> Ecto.Changeset.traverse_errors(fn {message, _opts} -> message end)
+    |> Enum.map(fn {field, messages} -> "#{field} #{Enum.join(messages, ", ")}" end)
     |> Enum.join("; ")
     |> case do
       "" -> "Could not save ICP."
-      s -> s
+      summary -> summary
     end
   end
 end

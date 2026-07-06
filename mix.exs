@@ -56,6 +56,7 @@ defmodule Nerve.MixProject do
 
       # --- Auth (self-hosted; no managed auth) ---
       {:bcrypt_elixir, "~> 3.1"},
+      {:elixir_make, "~> 0.9.0", override: true, runtime: false},
 
       # --- Timezone DB for business-hours windows (.docs/05) — pure Elixir, no external service ---
       {:tz, "~> 0.28"},
@@ -81,6 +82,7 @@ defmodule Nerve.MixProject do
 
       # --- Test / dev tooling ---
       {:floki, ">= 0.36.0", only: :test},
+      {:lazy_html, ">= 0.1.0", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]

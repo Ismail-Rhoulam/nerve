@@ -2,4 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Nerve operator surface — neutral, dense, "read the footfall" dashboard feel. */
+@layer base {
+  ::selection {
+    @apply bg-emerald-200 text-zinc-950;
+  }
+}
+
+@layer components {
+  .nerve-panel {
+    @apply rounded-lg border border-zinc-200 bg-white shadow-sm;
+  }
+
+  .nerve-kicker {
+    @apply text-xs font-semibold uppercase tracking-wide text-zinc-500;
+  }
+}

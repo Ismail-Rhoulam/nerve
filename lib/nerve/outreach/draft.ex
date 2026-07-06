@@ -37,7 +37,16 @@ defmodule Nerve.Outreach.Draft do
   @doc false
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:tenant_id, :prospect_id, :kind, :body, :context_ref, :variant_id, :generated_by])
+    |> cast(attrs, [
+      :tenant_id,
+      :prospect_id,
+      :kind,
+      :body,
+      :context_ref,
+      :variant_id,
+      :generated_by
+    ])
+    |> update_change(:body, &String.trim/1)
     |> validate_required([:tenant_id, :prospect_id, :kind, :body])
     |> validate_inclusion(:kind, @kinds)
     |> put_change(:status, "pending")
@@ -50,6 +59,7 @@ defmodule Nerve.Outreach.Draft do
   def approval_changeset(%__MODULE__{status: "pending"} = draft, attrs, approver_id) do
     draft
     |> cast(attrs, [:body])
+    |> update_change(:body, &String.trim/1)
     |> validate_required([:body])
     |> put_change(:status, "approved")
     |> put_change(:approved_by, approver_id)
@@ -63,9 +73,15 @@ defmodule Nerve.Outreach.Draft do
   end
 
   @doc false
-  def reject_changeset(%__MODULE__{} = draft, approver_id) do
+  def reject_changeset(%__MODULE__{status: "pending"} = draft, approver_id) do
     draft
     |> change(status: "rejected", approved_by: approver_id, approved_at: DateTime.utc_now())
+  end
+
+  def reject_changeset(%__MODULE__{} = draft, _approver_id) do
+    draft
+    |> change()
+    |> add_error(:status, "only a pending draft can be rejected")
   end
 
   @doc false

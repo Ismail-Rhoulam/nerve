@@ -16,6 +16,10 @@ defmodule Nerve.Prospects do
   alias Nerve.Prospects.Prospect
   alias Nerve.Events
 
+  @fit_threshold 50
+  @warmth_threshold 40
+  @terminal_statuses ~w(discarded frozen sql)
+
   @doc """
   Imports a suspect into Plane A and logs `suspect_imported`. `attrs` carries PII
   (full_name, linkedin_url, …) plus structured `fit_features`. The prospect_ref is
@@ -107,8 +111,135 @@ defmodule Nerve.Prospects do
     end)
   end
 
+  @doc """
+  Returns prospects as operator-ready priority entries.
+
+  Each entry explains why the prospect is where it is in the queue and what the
+  next human-safe action should be. Fit buys priority, but the category still
+  enforces the product rule: no outreach until Fit, Warmth, and connection all
+  cross.
+  """
+  @spec priority_queue(Tenant.t(), keyword()) :: [map()]
+  def priority_queue(%Tenant{} = tenant, opts \\ []) do
+    tenant
+    |> list()
+    |> Enum.map(&priority_entry/1)
+    |> maybe_filter_category(:low_fit, Keyword.get(opts, :include_low_fit, true))
+    |> maybe_filter_category(:paused_or_done, Keyword.get(opts, :include_terminal, true))
+    |> Enum.sort_by(fn entry ->
+      {category_rank(entry.category), -entry.priority_score, entry.prospect.full_name || ""}
+    end)
+    |> maybe_limit(Keyword.get(opts, :limit, nil))
+  end
+
+  @doc "Builds the same priority entry used by the queue for one prospect."
+  @spec priority_entry(Prospect.t()) :: map()
+  def priority_entry(%Prospect{} = prospect) do
+    category = priority_category(prospect)
+
+    %{
+      prospect: prospect,
+      category: category,
+      priority_score: priority_score(prospect),
+      next_action: next_action(category, prospect),
+      reason: reason(category, prospect)
+    }
+  end
+
   defp maybe_filter_status(query, nil), do: query
   defp maybe_filter_status(query, status), do: where(query, [p], p.status == ^status)
 
   defp stringify_keys(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+
+  defp priority_category(%Prospect{status: status}) when status in @terminal_statuses,
+    do: :paused_or_done
+
+  defp priority_category(%Prospect{} = prospect) do
+    fit = prospect.fit_score || 0
+    warmth = prospect.warmth_score || 0
+
+    cond do
+      fit < @fit_threshold or prospect.fit_band == "discard" ->
+        :low_fit
+
+      fit >= @fit_threshold and warmth >= @warmth_threshold and prospect.connected ->
+        :ready_for_outreach
+
+      not prospect.connected ->
+        :needs_connection
+
+      true ->
+        :warming_up
+    end
+  end
+
+  defp priority_score(%Prospect{} = prospect) do
+    fit = prospect.fit_score || 0
+    warmth = prospect.warmth_score || 0
+
+    fit * 2 + warmth + band_bonus(prospect.fit_band) + connected_bonus(prospect.connected)
+  end
+
+  defp band_bonus("priority"), do: 20
+  defp band_bonus("standard"), do: 5
+  defp band_bonus(_), do: 0
+
+  defp connected_bonus(true), do: 10
+  defp connected_bonus(false), do: 0
+
+  defp category_rank(:ready_for_outreach), do: 0
+  defp category_rank(:needs_connection), do: 1
+  defp category_rank(:warming_up), do: 2
+  defp category_rank(:low_fit), do: 3
+  defp category_rank(:paused_or_done), do: 4
+
+  defp next_action(:ready_for_outreach, _prospect), do: "Draft outreach message"
+
+  defp next_action(:needs_connection, %Prospect{connection_sent_at: sent_at})
+       when not is_nil(sent_at),
+       do: "Wait for connection acceptance"
+
+  defp next_action(:needs_connection, %Prospect{status: "suspect"}),
+    do: "Start engagement sequence"
+
+  defp next_action(:needs_connection, _prospect), do: "Continue engagement toward connection"
+  defp next_action(:warming_up, _prospect), do: "Keep warming and log inbound signals"
+  defp next_action(:low_fit, _prospect), do: "Do not spend LinkedIn actions"
+  defp next_action(:paused_or_done, _prospect), do: "No prospecting action"
+
+  defp reason(:ready_for_outreach, %Prospect{} = prospect) do
+    "Fit #{prospect.fit_score} and Warmth #{prospect.warmth_score} crossed; connection is live."
+  end
+
+  defp reason(:needs_connection, %Prospect{connection_sent_at: sent_at} = prospect)
+       when not is_nil(sent_at) do
+    "Fit #{prospect.fit_score} is strong enough, but the connection request is still pending."
+  end
+
+  defp reason(:needs_connection, %Prospect{} = prospect) do
+    "Fit #{prospect.fit_score} is strong enough; build engagement and request connection before outreach."
+  end
+
+  defp reason(:warming_up, %Prospect{} = prospect) do
+    "Connection is live, but Warmth #{prospect.warmth_score} is below #{@warmth_threshold}."
+  end
+
+  defp reason(:low_fit, %Prospect{} = prospect) do
+    "Fit #{prospect.fit_score || 0} is below #{@fit_threshold}, so it should not consume the daily action budget."
+  end
+
+  defp reason(:paused_or_done, %Prospect{} = prospect) do
+    "Status #{prospect.status}: no active prospecting action."
+  end
+
+  defp maybe_filter_category(entries, _category, true), do: entries
+
+  defp maybe_filter_category(entries, category, false) do
+    Enum.reject(entries, &(&1.category == category))
+  end
+
+  defp maybe_limit(entries, nil), do: entries
+
+  defp maybe_limit(entries, limit) when is_integer(limit) and limit > 0,
+    do: Enum.take(entries, limit)
 end

@@ -1,0 +1,147 @@
+defmodule NerveWeb.ApprovalQueueLiveTest do
+  use NerveWeb.ConnCase, async: false
+
+  alias Nerve.{Outreach, Prospects, Workflows}
+
+  setup %{conn: conn} do
+    tenant = tenant_fixture()
+    user = user_fixture(tenant)
+
+    prospect =
+      prospect_fixture(tenant, %{
+        full_name: "Jane Review",
+        title: "VP Growth",
+        company_name: "Acme Labs"
+      })
+
+    {:ok, prospect} =
+      Prospects.apply_scores(tenant, prospect, %{
+        fit_score: 82,
+        fit_band: "priority",
+        warmth_score: 54
+      })
+
+    {:ok, prospect} = Prospects.update_lifecycle(tenant, prospect, %{connected: true})
+
+    %{
+      conn: log_in_user(conn, tenant, user),
+      tenant: tenant,
+      user: user,
+      prospect: prospect
+    }
+  end
+
+  test "lists pending drafts with prospect context", %{
+    conn: conn,
+    tenant: tenant,
+    prospect: prospect
+  } do
+    {:ok, _draft} = Outreach.create_draft(tenant, prospect, "message", "Hi Jane from the LLM")
+
+    {:ok, _view, html} = live(conn, ~p"/approvals")
+
+    assert html =~ "1 pending"
+    assert html =~ "Jane Review"
+    assert html =~ "VP Growth"
+    assert html =~ "Acme Labs"
+    assert html =~ "Hi Jane from the LLM"
+    assert html =~ "Review"
+  end
+
+  test "reject moves a pending draft out of the queue", %{
+    conn: conn,
+    tenant: tenant,
+    user: user,
+    prospect: prospect
+  } do
+    {:ok, draft} = Outreach.create_draft(tenant, prospect, "comment", "Useful comment")
+
+    {:ok, view, _html} = live(conn, ~p"/approvals")
+
+    view
+    |> element("button[phx-click='reject'][phx-value-id='#{draft.id}']", "Reject")
+    |> render_click()
+
+    rejected = Outreach.get_draft!(tenant, draft.id)
+    assert rejected.status == "rejected"
+    assert rejected.approved_by == user.id
+    assert Outreach.list_pending(tenant) == []
+  end
+
+  test "approve edits the message and resumes a paused workflow", %{
+    conn: conn,
+    tenant: tenant,
+    user: user,
+    prospect: prospect
+  } do
+    stub_browser_ok()
+
+    {:ok, _state} = Workflows.ensure_state(tenant, prospect)
+
+    step(tenant, prospect.id)
+    step(tenant, prospect.id)
+    step(tenant, prospect.id)
+    step(tenant, prospect.id)
+    step(tenant, prospect.id)
+
+    paused = Workflows.get_state(tenant, prospect.id)
+    assert paused.paused
+
+    draft = Outreach.get_draft!(tenant, paused.pending_draft_id)
+
+    {:ok, view, _html} = live(conn, ~p"/approvals")
+
+    view
+    |> form("#approve-#{draft.id}", %{"body" => "Approved from the UI"})
+    |> render_submit()
+
+    approved = Outreach.get_draft!(tenant, draft.id)
+    assert approved.status == "approved"
+    assert approved.body == "Approved from the UI"
+    assert approved.approved_by == user.id
+
+    resumed = Workflows.get_state(tenant, prospect.id)
+    refute resumed.paused
+    assert resumed.stage == "outreach_send"
+  end
+
+  test "detail page can approve a draft", %{
+    conn: conn,
+    tenant: tenant,
+    user: user,
+    prospect: prospect
+  } do
+    {:ok, draft} = Outreach.create_draft(tenant, prospect, "message", "Detailed draft")
+
+    {:ok, view, html} = live(conn, ~p"/approvals/#{draft.id}")
+
+    assert html =~ "Jane Review"
+    assert html =~ "Detailed draft"
+
+    view
+    |> form("#approve-#{draft.id}", %{"body" => "Detailed approval"})
+    |> render_submit()
+
+    approved = Outreach.get_draft!(tenant, draft.id)
+    assert approved.status == "approved"
+    assert approved.body == "Detailed approval"
+    assert approved.approved_by == user.id
+  end
+
+  defp stub_browser_ok do
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      Req.Test.json(conn, %{
+        "ok" => true,
+        "session_health" => "ok",
+        "result" => %{},
+        "events" => []
+      })
+    end)
+  end
+
+  defp step(tenant, prospect_id) do
+    state = Workflows.get_state(tenant, prospect_id)
+    prospect = Prospects.get!(tenant, prospect_id)
+    :ok = Workflows.run_step(tenant, prospect, state)
+  end
+end

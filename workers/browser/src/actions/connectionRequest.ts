@@ -54,7 +54,7 @@ function outcome(profileUrl: string, note: string | undefined, dryRun: boolean):
     },
     events: [
       {
-        event_type: "connection_requested",
+        event_type: "connection_sent",
         payload: { profile_url: profileUrl, with_note: Boolean(note), dry_run: dryRun },
       },
     ],

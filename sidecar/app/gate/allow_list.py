@@ -54,6 +54,10 @@ _BASE_CATEGORICAL: frozenset[str] = frozenset(
     }
 )
 
+_WORKFLOW_CATEGORICAL: frozenset[str] = frozenset(
+    {"stage", "workflow_status", "pause_reason"}
+)
+
 # Banded numerics that recur across many event families. Declared per-event
 # (never globally) so each event's surface is explicit and auditable.
 #   employee_count          -> EMPLOYEE_BANDS   (company size)
@@ -73,7 +77,17 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
     "fit_scored": {
         "numeric": {"fit_score_band", "employee_count", "revenue"},
         "categorical": set(_BASE_CATEGORICAL)
-        | {"industry_band", "seniority_band", "fit_band"},
+        | {
+            "industry_band",
+            "seniority_band",
+            "fit_band",
+            "role_match",
+            "company_size_match",
+            "industry_match",
+            "geo_lang_match",
+            "activity_level",
+            "intent_signal_level",
+        },
         "text": set(),
     },
     # --- Engagement sequence (warmth-earning, non-message) ------------------
@@ -179,6 +193,27 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
     "account_restricted": {
         "numeric": {"days_since_account_active"},
         "categorical": set(_BASE_CATEGORICAL) | {"restriction_kind", "severity_band"},
+        "text": set(),
+    },
+    # --- Workflow audit -----------------------------------------------------
+    "workflow_started": {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL) | set(_WORKFLOW_CATEGORICAL),
+        "text": set(),
+    },
+    "workflow_paused": {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL) | set(_WORKFLOW_CATEGORICAL),
+        "text": set(),
+    },
+    "workflow_resumed": {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL) | set(_WORKFLOW_CATEGORICAL),
+        "text": set(),
+    },
+    "workflow_frozen": {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL) | set(_WORKFLOW_CATEGORICAL),
         "text": set(),
     },
 }

@@ -47,12 +47,13 @@ One call performs exactly **one** atomic action, then frees the slot.
 Request body:
 ```json
 {
-  "action": "profile_view" | "follow" | "like" | "comment" | "connection_request",
+  "action": "profile_view" | "follow" | "like" | "comment" | "connection_request" | "message",
   "user_id": "string",
   "params": {
-    "profile_url": "https://www.linkedin.com/in/...",   // profile_view, follow, connection_request
+    "profile_url": "https://www.linkedin.com/in/...",   // profile_view, follow, connection_request, message
     "post_url":    "https://www.linkedin.com/feed/...",  // like, comment
     "comment_body":"approved text",                       // comment (human-approved upstream)
+    "message_body":"approved text",                       // message (human-approved upstream)
     "note":        "approved note",                       // connection_request (optional)
     "delay_ms":    0,                                      // Elixir-decided base delay (jittered here)
     "locale":      "en-US",                                // must match the proxy geography
@@ -135,7 +136,7 @@ src/
   actions/
     selectors.ts         the brittle LinkedIn selector surface, in ONE place
     common.ts            shared action helpers (jitter, navigate, requireParam)
-    profileView.ts follow.ts like.ts comment.ts connectionRequest.ts
+    profileView.ts follow.ts like.ts comment.ts connectionRequest.ts message.ts
     index.ts             exhaustive action dispatch (TS `never` catches a missed case)
 test/
   mockPlaywright.ts      in-memory fake of the Playwright surface (no real browser)

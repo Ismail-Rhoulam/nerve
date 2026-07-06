@@ -1,7 +1,6 @@
 defmodule NerveWeb.EventLogLive do
   @moduledoc """
-  Fast same-day inbound-event logging into the REAL event schema (.docs/07 evening
-  step) — accepts, profile views, likes-back, replies. Recomputes warmth on submit.
+  Fast same-day inbound-event logging into the real event schema.
   """
   use NerveWeb, :live_view
 
@@ -18,16 +17,16 @@ defmodule NerveWeb.EventLogLive do
   end
 
   @impl true
-  def handle_event("log", %{"prospect_id" => pid, "event_type" => type}, socket)
-      when pid != "" do
+  def handle_event("log", %{"prospect_id" => prospect_id, "event_type" => type}, socket)
+      when prospect_id != "" do
     tenant = socket.assigns.current_tenant
-    prospect = Prospects.get!(tenant, pid)
+    prospect = Prospects.get!(tenant, prospect_id)
 
     case Pilot.log_inbound(tenant, prospect, type) do
       {:ok, %{prospect: updated, eligible: eligible}} ->
         msg =
-          "Logged #{type} for #{updated.full_name || "prospect"} — warmth #{updated.warmth_score}" <>
-            if eligible, do: " · now outreach-eligible 🎯", else: ""
+          "Logged #{type} for #{updated.full_name || "prospect"} - warmth #{updated.warmth_score}" <>
+            if eligible, do: " - now outreach-eligible", else: ""
 
         {:noreply,
          socket
@@ -47,29 +46,53 @@ defmodule NerveWeb.EventLogLive do
     ~H"""
     <.header>
       Log inbound event
-      <:subtitle>Every event lands in the real schema — no spreadsheets (.docs/07).</:subtitle>
+      <:subtitle>Record real prospect signals and recompute Warmth immediately.</:subtitle>
     </.header>
 
-    <.form for={@form} phx-submit="log" class="mt-4 flex flex-wrap items-end gap-3">
-      <.input
-        field={@form[:prospect_id]}
-        type="select"
-        label="Prospect"
-        prompt="Select…"
-        options={Enum.map(@prospects, &{&1.full_name || &1.id, &1.id})}
-      />
-      <.input
-        field={@form[:event_type]}
-        type="select"
-        label="Event"
-        options={Enum.map(Pilot.inbound_events(), &{humanize(&1), &1})}
-      />
-      <.button type="submit">Log + recompute warmth</.button>
-    </.form>
+    <section class="grid gap-5 lg:grid-cols-[1fr_0.8fr]">
+      <div class="nerve-panel p-5">
+        <div class="mb-4 flex items-center gap-3">
+          <span class="flex size-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+            <.icon name="hero-signal" class="size-5" />
+          </span>
+          <div>
+            <p class="font-semibold text-zinc-950">Inbound signal</p>
+            <p class="text-sm text-zinc-600">Use this when a prospect acts first.</p>
+          </div>
+        </div>
 
-    <p :if={@last} class="mt-4 text-sm text-zinc-500">{@last}</p>
+        <.form for={@form} phx-submit="log" class="grid gap-4 sm:grid-cols-2">
+          <.input
+            field={@form[:prospect_id]}
+            type="select"
+            label="Prospect"
+            prompt="Select..."
+            options={Enum.map(@prospects, &{&1.full_name || &1.id, &1.id})}
+          />
+          <.input
+            field={@form[:event_type]}
+            type="select"
+            label="Event"
+            options={Enum.map(Pilot.inbound_events(), &{humanize(&1), &1})}
+          />
+          <div class="sm:col-span-2">
+            <.button type="submit">
+              <.icon name="hero-plus" class="size-4" /> Log + recompute warmth
+            </.button>
+          </div>
+        </.form>
+      </div>
+
+      <aside class="nerve-panel p-5">
+        <p class="nerve-kicker">Last action</p>
+        <p :if={@last} class="mt-3 text-sm leading-6 text-zinc-700">{@last}</p>
+        <p :if={!@last} class="mt-3 text-sm leading-6 text-zinc-500">
+          No event logged in this session yet.
+        </p>
+      </aside>
+    </section>
     """
   end
 
-  defp humanize(s), do: s |> String.replace("_", " ") |> String.capitalize()
+  defp humanize(value), do: value |> String.replace("_", " ") |> String.capitalize()
 end

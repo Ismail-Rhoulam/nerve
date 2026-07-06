@@ -1,34 +1,72 @@
-<div class="min-h-full">
-  <nav class="border-b border-zinc-200 bg-white">
-    <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
-      <div class="flex items-center gap-6">
-        <.link navigate={~p"/"} class="flex items-center gap-2 font-bold text-zinc-900">
-          <span class="text-lg">⚡ Nerve</span>
-        </.link>
-        <div class="hidden gap-4 text-sm text-zinc-600 sm:flex">
-          <.link navigate={~p"/onboarding"} class="hover:text-zinc-900">ICP</.link>
-          <.link navigate={~p"/queue"} class="hover:text-zinc-900">Action queue</.link>
-          <.link navigate={~p"/approvals"} class="hover:text-zinc-900">Approvals</.link>
-          <.link navigate={~p"/log"} class="hover:text-zinc-900">Log event</.link>
-          <.link navigate={~p"/prospects"} class="hover:text-zinc-900">Prospects</.link>
-        </div>
+<div class="min-h-screen bg-zinc-100">
+  <aside class="fixed inset-y-0 left-0 z-30 hidden w-72 border-r border-zinc-200 bg-zinc-950 text-white lg:flex lg:flex-col">
+    <div class="border-b border-white/10 px-6 py-5">
+      <.link navigate={~p"/"} class="flex items-center gap-3">
+        <span class="flex size-9 items-center justify-center rounded-lg bg-white text-sm font-black text-zinc-950">
+          N
+        </span>
+        <span>
+          <span class="block text-base font-semibold leading-5">Nerve</span>
+          <span class="block text-xs text-zinc-400">Intent prospecting</span>
+        </span>
+      </.link>
+    </div>
+
+    <nav class="flex-1 space-y-1 px-3 py-4 text-sm">
+      <.nav_link navigate={~p"/"} icon="hero-chart-bar-square" label="Dashboard" />
+      <.nav_link navigate={~p"/queue"} icon="hero-queue-list" label="Action queue" />
+      <.nav_link navigate={~p"/approvals"} icon="hero-check-badge" label="Approvals" />
+      <.nav_link navigate={~p"/prospects"} icon="hero-users" label="Prospects" />
+      <.nav_link navigate={~p"/log"} icon="hero-pencil-square" label="Log event" />
+      <.nav_link navigate={~p"/onboarding"} icon="hero-adjustments-horizontal" label="ICP" />
+    </nav>
+
+    <div class="border-t border-white/10 p-4">
+      <div :if={@current_user} class="rounded-lg bg-white/5 p-3">
+        <p class="truncate text-sm font-medium text-white">{@current_user.email}</p>
+        <p class="mt-1 text-xs text-zinc-400">{@current_tenant.name}</p>
       </div>
-      <div class="flex items-center gap-3 text-sm">
-        <span :if={@current_user} class="text-zinc-500">{@current_user.email}</span>
+      <.link
+        :if={@current_user}
+        href={~p"/logout"}
+        method="delete"
+        class="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-zinc-200 hover:bg-white/10 hover:text-white"
+      >
+        <.icon name="hero-arrow-left-on-rectangle" class="size-4" /> Log out
+      </.link>
+    </div>
+  </aside>
+
+  <div class="lg:pl-72">
+    <header class="sticky top-0 z-20 border-b border-zinc-200 bg-white/95 backdrop-blur lg:hidden">
+      <div class="flex items-center justify-between px-4 py-3">
+        <.link navigate={~p"/"} class="flex items-center gap-2 font-semibold text-zinc-950">
+          <span class="flex size-8 items-center justify-center rounded-lg bg-zinc-950 text-xs font-black text-white">
+            N
+          </span>
+          Nerve
+        </.link>
         <.link
           :if={@current_user}
           href={~p"/logout"}
           method="delete"
-          class="text-zinc-600 hover:text-zinc-900"
+          class="text-sm font-semibold text-zinc-600"
         >
           Log out
         </.link>
       </div>
-    </div>
-  </nav>
+      <nav class="flex gap-2 overflow-x-auto px-4 pb-3 text-sm">
+        <.mobile_nav navigate={~p"/queue"} label="Queue" />
+        <.mobile_nav navigate={~p"/approvals"} label="Approvals" />
+        <.mobile_nav navigate={~p"/prospects"} label="Prospects" />
+        <.mobile_nav navigate={~p"/log"} label="Log" />
+        <.mobile_nav navigate={~p"/onboarding"} label="ICP" />
+      </nav>
+    </header>
 
-  <main class="mx-auto max-w-7xl px-4 py-8">
-    <.flash_group flash={@flash} />
-    {@inner_content}
-  </main>
+    <main class="mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <.flash_group flash={@flash} />
+      {@inner_content}
+    </main>
+  </div>
 </div>

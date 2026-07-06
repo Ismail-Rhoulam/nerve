@@ -13,6 +13,7 @@ defmodule Nerve.Events.Event do
     connection_accepted profile_view_received warmth_threshold_crossed
     message_sent message_replied reply_classified sql_handoff meeting_booked
     deal_won deal_lost account_warning account_restricted
+    workflow_started workflow_paused workflow_resumed workflow_frozen
   )
 
   @primary_key false

@@ -9,13 +9,14 @@
 
 import { z } from "zod";
 
-/** The five atomic actions the worker can perform. One /execute call = one action. */
+/** The six atomic actions the worker can perform. One /execute call = one action. */
 export const ActionSchema = z.enum([
   "profile_view",
   "follow",
   "like",
   "comment",
   "connection_request",
+  "message",
 ]);
 export type Action = z.infer<typeof ActionSchema>;
 
@@ -33,6 +34,8 @@ export const ParamsSchema = z
     post_url: z.string().url().optional(),
     /** Already-human-approved comment text. The worker only types it; never drafts. */
     comment_body: z.string().min(1).max(3000).optional(),
+    /** Already-human-approved direct message text. The worker only types it; never drafts. */
+    message_body: z.string().min(1).max(3000).optional(),
     /** Optional connection-request note (also human-approved upstream). */
     note: z.string().max(300).optional(),
     /**
