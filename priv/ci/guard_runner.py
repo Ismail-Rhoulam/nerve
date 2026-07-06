@@ -16,12 +16,13 @@ import pathlib
 import subprocess
 import sys
 
-HOOK_DIR = pathlib.Path(__file__).resolve().parents[2] / ".claude" / "hooks"
+HOOK_DIR = pathlib.Path(__file__).resolve().parent
+SKIP_PARTS = {".git", "_build", "deps", "node_modules", "dist", ".tmp", "tmp"}
 
 
 def check(hook: str, path: str) -> str | None:
     payload = json.dumps(
-        {"tool_input": {"file_path": path, "content": pathlib.Path(path).read_text()}}
+        {"tool_input": {"file_path": path, "content": pathlib.Path(path).read_text(encoding="utf-8")}}
     )
     out = subprocess.run(
         [sys.executable, str(HOOK_DIR / hook)],
@@ -44,6 +45,8 @@ def main() -> int:
     for pattern in globs:
         for path in sorted(pathlib.Path().glob(pattern)):
             if not path.is_file():
+                continue
+            if any(part in SKIP_PARTS for part in path.parts):
                 continue
             reason = check(hook, str(path))
             if reason:
