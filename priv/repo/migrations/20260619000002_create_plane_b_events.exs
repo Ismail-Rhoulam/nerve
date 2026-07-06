@@ -14,6 +14,7 @@ defmodule Nerve.Repo.Migrations.CreatePlaneBEvents do
     connection_accepted profile_view_received warmth_threshold_crossed
     message_sent message_replied reply_classified sql_handoff meeting_booked
     deal_won deal_lost account_warning account_restricted
+    workflow_started workflow_paused workflow_resumed workflow_frozen
   )
 
   def up do
@@ -33,7 +34,10 @@ defmodule Nerve.Repo.Migrations.CreatePlaneBEvents do
       add :prospect_ref, :text
       add :event_type, :text, null: false
       add :campaign_ref, :text
-      add :variant_id, references(:message_variants, column: :variant_id, type: :uuid, on_delete: :nilify_all)
+
+      add :variant_id,
+          references(:message_variants, column: :variant_id, type: :uuid, on_delete: :nilify_all)
+
       add :payload, :map, null: false, default: %{}
       # Score AT TIME of event — a snapshot, critical for training/audit (.docs/03).
       add :fit_score, :integer

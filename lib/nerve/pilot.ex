@@ -58,8 +58,11 @@ defmodule Nerve.Pilot do
     {:ok, prospect} = apply_inbound_lifecycle(tenant, prospect, event_type)
 
     case Scoring.score_warmth(tenant, prospect) do
-      {:ok, %{prospect: updated, eligible: eligible}} -> {:ok, %{prospect: updated, eligible: eligible}}
-      {:error, reason} -> {:error, reason}
+      {:ok, %{prospect: updated, eligible: eligible}} ->
+        {:ok, %{prospect: updated, eligible: eligible}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -68,8 +71,10 @@ defmodule Nerve.Pilot do
   prospects. The 30/day cap and 1-action/3–5-day cadence are surfaced by the UI;
   the operator executes manually in the pilot.
   """
-  @spec action_queue(Tenant.t()) :: [Prospect.t()]
-  def action_queue(%Tenant{} = tenant), do: Prospects.actionable(tenant)
+  @spec action_queue(Tenant.t()) :: [map()]
+  def action_queue(%Tenant{} = tenant) do
+    Prospects.priority_queue(tenant, include_low_fit: false, include_terminal: false)
+  end
 
   @doc "Prospects that have crossed BOTH thresholds → tomorrow's outreach queue."
   @spec outreach_queue(Tenant.t()) :: [Prospect.t()]
@@ -84,7 +89,10 @@ defmodule Nerve.Pilot do
           {:ok, Nerve.Outreach.Draft.t()} | {:error, term()}
   def draft_comment(%Tenant{} = tenant, %Prospect{} = prospect, post_content, post_url \\ nil) do
     with {:ok, body} <- LLM.draft_comment(post_content) do
-      Outreach.create_draft(tenant, prospect, "comment", body, %{context_ref: post_url, generated_by: "llm"})
+      Outreach.create_draft(tenant, prospect, "comment", body, %{
+        context_ref: post_url,
+        generated_by: "llm"
+      })
     end
   end
 

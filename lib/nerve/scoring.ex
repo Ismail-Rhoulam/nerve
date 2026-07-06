@@ -9,7 +9,6 @@ defmodule Nerve.Scoring do
     deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Prospects, Nerve.Events],
     exports: [Client]
 
-  require Logger
   alias Nerve.Scoring.Client
   alias Nerve.{Prospects, Events}
   alias Nerve.Prospects.Prospect
@@ -24,14 +23,16 @@ defmodule Nerve.Scoring do
   """
   @spec score_fit(Tenant.t(), Prospect.t()) :: {:ok, Prospect.t()} | {:error, term()}
   def score_fit(%Tenant{} = tenant, %Prospect{} = prospect) do
-    with {:ok, %{"fit_score" => score, "band" => band}} <- Client.fit(prospect.fit_features) do
-      {:ok, updated} = Prospects.apply_scores(tenant, prospect, %{fit_score: score, fit_band: band})
+    with {:ok, %{"fit_score" => score, "band" => band} = result} <-
+           Client.fit(prospect.fit_features) do
+      {:ok, updated} =
+        Prospects.apply_scores(tenant, prospect, %{fit_score: score, fit_band: band})
 
       Events.append(%{
         tenant: tenant,
         prospect_ref: prospect.prospect_ref,
         event_type: "fit_scored",
-        payload: %{"band" => band},
+        payload: fit_payload(prospect, score, band, result["contributions"] || %{}),
         fit_score: score,
         warmth_score: prospect.warmth_score
       })
@@ -46,7 +47,8 @@ defmodule Nerve.Scoring do
   outreach-eligible. Returns the updated prospect plus the threshold flags.
   """
   @spec score_warmth(Tenant.t(), Prospect.t()) ::
-          {:ok, %{prospect: Prospect.t(), eligible: boolean(), priority: boolean()}} | {:error, term()}
+          {:ok, %{prospect: Prospect.t(), eligible: boolean(), priority: boolean()}}
+          | {:error, term()}
   def score_warmth(%Tenant{} = tenant, %Prospect{} = prospect) do
     # Warmth is earned by the PROSPECT's reciprocal actions, not by ours. The event
     # catalog reuses some type names for both directions (we `followed` them vs they
@@ -63,7 +65,12 @@ defmodule Nerve.Scoring do
     with {:ok, %{"warmth_score" => score, "eligible" => warmth_eligible, "priority" => priority}} <-
            Client.warmth(events, DateTime.utc_now(), prospect.connected, pending_days) do
       was_eligible = outreach_eligible?(prospect)
-      {:ok, updated} = Prospects.apply_scores(tenant, prospect, %{warmth_score: score, last_event_at: DateTime.utc_now()})
+
+      {:ok, updated} =
+        Prospects.apply_scores(tenant, prospect, %{
+          warmth_score: score,
+          last_event_at: DateTime.utc_now()
+        })
 
       eligible = both_thresholds_cross?(updated)
 
@@ -72,7 +79,7 @@ defmodule Nerve.Scoring do
           tenant: tenant,
           prospect_ref: prospect.prospect_ref,
           event_type: "warmth_threshold_crossed",
-          payload: %{"warmth_eligible" => warmth_eligible, "priority" => priority},
+          payload: warmth_payload(score, warmth_eligible, priority),
           fit_score: updated.fit_score,
           warmth_score: score
         })
@@ -102,4 +109,47 @@ defmodule Nerve.Scoring do
   defp pending_days(%Prospect{connection_sent_at: sent_at}) do
     DateTime.diff(DateTime.utc_now(), sent_at, :day)
   end
+
+  defp fit_payload(%Prospect{} = prospect, score, band, contributions) do
+    features = prospect.fit_features || %{}
+
+    %{
+      "band" => band,
+      "fit_band" => band,
+      "fit_score_band" => score_band(score),
+      "role_match" => contribution_band(contributions["role_match"]),
+      "company_size_match" => contribution_band(contributions["company_size_in_band"]),
+      "industry_match" => contribution_band(contributions["industry_match"]),
+      "geo_lang_match" => contribution_band(contributions["geo_lang_match"]),
+      "seniority_band" => to_string(features["seniority"] || "unknown"),
+      "activity_level" => contribution_band(contributions["activity_level"]),
+      "intent_signal_level" => contribution_band(contributions["intent_signals"])
+    }
+  end
+
+  defp warmth_payload(score, warmth_eligible, priority) do
+    %{
+      "warmth_score_band" => score_band(score),
+      "warmth_eligible" => warmth_eligible,
+      "priority" => priority,
+      "threshold_kind" => if(priority, do: "priority", else: "eligible")
+    }
+  end
+
+  defp contribution_band(value) when is_number(value) do
+    cond do
+      value <= 0 -> "none"
+      value < 8 -> "low"
+      value < 16 -> "medium"
+      true -> "high"
+    end
+  end
+
+  defp contribution_band(_), do: "unknown"
+
+  defp score_band(score) when is_integer(score) and score < 40, do: "0-39"
+  defp score_band(score) when is_integer(score) and score < 60, do: "40-59"
+  defp score_band(score) when is_integer(score) and score < 80, do: "60-79"
+  defp score_band(score) when is_integer(score), do: "80-100"
+  defp score_band(_), do: "unknown"
 end

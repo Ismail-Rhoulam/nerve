@@ -45,6 +45,23 @@ defmodule Nerve.EventsTest do
     assert Events.count_since(tenant, "comment_drafted", ~U[2000-01-01 00:00:00Z]) == 0
   end
 
+  test "workflow audit events are part of the closed catalog", %{tenant: tenant} do
+    assert {:ok, event} =
+             Events.append(%{
+               tenant: tenant,
+               prospect_ref: "pref-1",
+               event_type: "workflow_started",
+               payload: %{
+                 "source" => "operator_queue",
+                 "stage" => "follow",
+                 "workflow_status" => "running"
+               }
+             })
+
+    assert event.event_type == "workflow_started"
+    assert event.payload["stage"] == "follow"
+  end
+
   test "events are append-only: UPDATE and DELETE are rejected", %{tenant: tenant} do
     {:ok, _} = Events.append(%{tenant: tenant, event_type: "followed", payload: %{}})
 

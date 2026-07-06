@@ -1,8 +1,10 @@
 defmodule NerveWeb.ProspectLive do
-  @moduledoc "Per-prospect operator workspace: scores, event history, and the draft/reply actions."
+  @moduledoc "Per-prospect operator workspace: scores, event history, and draft/reply actions."
   use NerveWeb, :live_view
 
-  alias Nerve.{Pilot, Prospects, Scoring, Events, Outreach}
+  alias Nerve.{Events, Outreach, Pilot, Prospects, Scoring}
+
+  @workflow_event_types ~w(workflow_started workflow_paused workflow_resumed workflow_frozen)
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -19,7 +21,11 @@ defmodule NerveWeb.ProspectLive do
 
   defp load_history(socket) do
     history = Events.history(socket.assigns.prospect.prospect_ref, limit: 50)
-    assign(socket, history: history)
+
+    socket
+    |> assign(history: history)
+    |> assign(score_summary: score_summary(history))
+    |> assign(workflow_audit: workflow_audit(history))
   end
 
   @impl true
@@ -27,7 +33,9 @@ defmodule NerveWeb.ProspectLive do
     %{current_tenant: tenant, prospect: prospect} = socket.assigns
     {:ok, prospect} = Scoring.score_fit(tenant, prospect)
     {:ok, %{prospect: prospect}} = Scoring.score_warmth(tenant, prospect)
-    {:noreply, socket |> assign(prospect: prospect) |> put_flash(:info, "Rescored.") |> load_history()}
+
+    {:noreply,
+     socket |> assign(prospect: prospect) |> put_flash(:info, "Rescored.") |> load_history()}
   end
 
   def handle_event("draft_message", _params, socket) do
@@ -35,20 +43,25 @@ defmodule NerveWeb.ProspectLive do
 
     if Scoring.outreach_eligible?(prospect) do
       {:ok, _draft} = Pilot.draft_message(tenant, prospect)
-      {:noreply, put_flash(socket, :info, "Message drafted — see Approvals.")}
+      {:noreply, put_flash(socket, :info, "Message drafted - see Approvals.")}
     else
       {:noreply,
-       put_flash(socket, :error, "Not outreach-eligible: needs Fit ≥ 50 AND Warmth ≥ 40 AND connected.")}
+       put_flash(
+         socket,
+         :error,
+         "Not outreach-eligible: needs Fit >= 50 AND Warmth >= 40 AND connected."
+       )}
     end
   end
 
-  def handle_event("draft_comment", %{"post_content" => content} = p, socket) when content != "" do
+  def handle_event("draft_comment", %{"post_content" => content} = params, socket)
+      when content != "" do
     %{current_tenant: tenant, prospect: prospect} = socket.assigns
-    {:ok, _draft} = Pilot.draft_comment(tenant, prospect, content, p["post_url"])
-    {:noreply, put_flash(socket, :info, "Comment drafted — see Approvals.")}
+    {:ok, _draft} = Pilot.draft_comment(tenant, prospect, content, params["post_url"])
+    {:noreply, put_flash(socket, :info, "Comment drafted - see Approvals.")}
   end
 
-  def handle_event("draft_comment", _p, socket),
+  def handle_event("draft_comment", _params, socket),
     do: {:noreply, put_flash(socket, :error, "Paste the post content first.")}
 
   def handle_event("record_reply", %{"reply" => reply}, socket) when reply != "" do
@@ -57,7 +70,7 @@ defmodule NerveWeb.ProspectLive do
 
     flash =
       if classification == :buying_intent,
-        do: "Buying intent — SQL handoff fired; the system has stopped touching the thread.",
+        do: "Buying intent - SQL handoff fired; the system has stopped touching the thread.",
         else: "Reply recorded (#{classification})."
 
     {:noreply,
@@ -67,7 +80,7 @@ defmodule NerveWeb.ProspectLive do
      |> load_history()}
   end
 
-  def handle_event("record_reply", _p, socket),
+  def handle_event("record_reply", _params, socket),
     do: {:noreply, put_flash(socket, :error, "Paste the reply text first.")}
 
   @impl true
@@ -75,46 +88,201 @@ defmodule NerveWeb.ProspectLive do
     ~H"""
     <.header>
       {@prospect.full_name || "Prospect"}
-      <:subtitle>{@prospect.title} · {@prospect.company_name}</:subtitle>
+      <:subtitle>{@prospect.title} - {@prospect.company_name}</:subtitle>
       <:actions>
-        <.button phx-click="rescore">Rescore</.button>
+        <.button phx-click="rescore">
+          <.icon name="hero-arrow-path" class="size-4" /> Rescore
+        </.button>
       </:actions>
     </.header>
 
-    <div class="mt-4 grid gap-6 lg:grid-cols-3">
+    <div class="grid gap-6 lg:grid-cols-3">
       <div class="space-y-4 lg:col-span-1">
-        <div class="rounded-xl border border-zinc-200 bg-white p-4 text-sm">
-          <div class="flex justify-between"><span class="text-zinc-500">Fit</span><span>{@prospect.fit_score} ({@prospect.fit_band})</span></div>
-          <div class="flex justify-between"><span class="text-zinc-500">Warmth</span><span>{@prospect.warmth_score}</span></div>
-          <div class="flex justify-between"><span class="text-zinc-500">Connected</span><span>{if @prospect.connected, do: "yes", else: "no"}</span></div>
-          <div class="flex justify-between"><span class="text-zinc-500">Status</span><span>{@prospect.status}</span></div>
-          <div class="flex justify-between"><span class="text-zinc-500">Eligible</span><span>{if Scoring.outreach_eligible?(@prospect), do: "yes 🎯", else: "no"}</span></div>
-        </div>
+        <section class="nerve-panel p-4 text-sm">
+          <p class="nerve-kicker mb-3">Current state</p>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="rounded-lg bg-zinc-50 p-3">
+              <span class="text-xs font-medium text-zinc-500">Fit</span>
+              <div class="mt-1 font-semibold text-zinc-950">
+                {@prospect.fit_score || "-"} {band(@prospect.fit_band)}
+              </div>
+            </div>
+            <div class="rounded-lg bg-amber-50 p-3">
+              <span class="text-xs font-medium text-amber-700">Warmth</span>
+              <div class="mt-1 font-semibold text-amber-800">{@prospect.warmth_score || 0}</div>
+            </div>
+          </div>
 
-        <.button phx-click="draft_message" class="w-full justify-center">Draft outreach message</.button>
+          <div class="mt-4 space-y-2">
+            <.fact label="Connected" value={if @prospect.connected, do: "yes", else: "no"} />
+            <.fact label="Status" value={@prospect.status} />
+            <.fact
+              label="Eligible"
+              value={if Scoring.outreach_eligible?(@prospect), do: "yes", else: "no"}
+            />
+          </div>
+        </section>
 
-        <.form for={@comment_form} phx-submit="draft_comment" class="space-y-2 rounded-xl border border-zinc-200 bg-white p-4">
-          <.input field={@comment_form[:post_content]} type="textarea" label="Post content (comment context — post only)" rows="3" />
+        <section :if={@score_summary.fit} class="nerve-panel p-4 text-sm">
+          <h3 class="mb-3 text-sm font-semibold text-zinc-900">Fit explanation</h3>
+          <div class="space-y-2">
+            <.fact label="Score band" value={@score_summary.fit["fit_score_band"]} />
+            <.fact label="Role" value={@score_summary.fit["role_match"]} />
+            <.fact label="Company size" value={@score_summary.fit["company_size_match"]} />
+            <.fact label="Industry" value={@score_summary.fit["industry_match"]} />
+            <.fact label="Geo/language" value={@score_summary.fit["geo_lang_match"]} />
+            <.fact label="Activity" value={@score_summary.fit["activity_level"]} />
+            <.fact label="Intent" value={@score_summary.fit["intent_signal_level"]} />
+          </div>
+        </section>
+
+        <section :if={@score_summary.warmth} class="nerve-panel p-4 text-sm">
+          <h3 class="mb-3 text-sm font-semibold text-zinc-900">Warmth explanation</h3>
+          <div class="space-y-2">
+            <.fact label="Score band" value={@score_summary.warmth["warmth_score_band"]} />
+            <.fact label="Eligible" value={yes_no(@score_summary.warmth["warmth_eligible"])} />
+            <.fact label="Priority" value={yes_no(@score_summary.warmth["priority"])} />
+            <.fact label="Threshold" value={@score_summary.warmth["threshold_kind"]} />
+          </div>
+        </section>
+
+        <.button phx-click="draft_message" class="w-full">
+          <.icon name="hero-envelope" class="size-4" /> Draft outreach message
+        </.button>
+
+        <.form for={@comment_form} phx-submit="draft_comment" class="nerve-panel space-y-3 p-4">
+          <.input
+            field={@comment_form[:post_content]}
+            type="textarea"
+            label="Post content (comment context - post only)"
+            rows="3"
+          />
           <.input field={@comment_form[:post_url]} type="text" label="Post URL (optional)" />
-          <.button type="submit" class="w-full justify-center">Draft comment</.button>
+          <.button type="submit" class="w-full">
+            <.icon name="hero-chat-bubble-left" class="size-4" /> Draft comment
+          </.button>
         </.form>
 
-        <.form for={@reply_form} phx-submit="record_reply" class="space-y-2 rounded-xl border border-zinc-200 bg-white p-4">
-          <.input field={@reply_form[:reply]} type="textarea" label="Record an inbound reply" rows="2" />
-          <.button type="submit" class="w-full justify-center">Classify + record</.button>
+        <.form for={@reply_form} phx-submit="record_reply" class="nerve-panel space-y-3 p-4">
+          <.input
+            field={@reply_form[:reply]}
+            type="textarea"
+            label="Record an inbound reply"
+            rows="2"
+          />
+          <.button type="submit" class="w-full">
+            <.icon name="hero-inbox-arrow-down" class="size-4" /> Classify + record
+          </.button>
         </.form>
       </div>
 
-      <div class="lg:col-span-2">
-        <h3 class="mb-2 text-sm font-semibold text-zinc-700">Event history (Plane B — append-only)</h3>
-        <.table id="history" rows={@history}>
-          <:col :let={e} label="When">{Calendar.strftime(e.occurred_at, "%b %d %H:%M")}</:col>
-          <:col :let={e} label="Event">{String.replace(e.event_type, "_", " ")}</:col>
-          <:col :let={e} label="Fit">{e.fit_score}</:col>
-          <:col :let={e} label="Warmth">{e.warmth_score}</:col>
-        </.table>
+      <div class="space-y-6 lg:col-span-2">
+        <section>
+          <h3 class="mb-2 text-sm font-semibold text-zinc-700">Workflow audit</h3>
+
+          <div
+            :if={Enum.empty?(@workflow_audit)}
+            class="rounded-lg border border-dashed border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-500"
+          >
+            No workflow actions yet.
+          </div>
+
+          <div :if={!Enum.empty?(@workflow_audit)} class="nerve-panel divide-y divide-zinc-100">
+            <div :for={entry <- @workflow_audit} class="px-4 py-3">
+              <div class="flex items-center justify-between gap-4">
+                <span class="text-sm font-semibold text-zinc-950">{entry.action}</span>
+                <span class="text-xs text-zinc-500">
+                  {Calendar.strftime(entry.event.occurred_at, "%b %d %H:%M")}
+                </span>
+              </div>
+              <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-500">
+                <span>Stage: {entry.stage}</span>
+                <span>Status: {entry.status}</span>
+                <span :if={entry.reason != "-"}>Reason: {entry.reason}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h3 class="mb-2 text-sm font-semibold text-zinc-700">
+            Event history (Plane B - append-only)
+          </h3>
+
+          <.table id="history" rows={@history}>
+            <:col :let={event} label="When">
+              {Calendar.strftime(event.occurred_at, "%b %d %H:%M")}
+            </:col>
+            <:col :let={event} label="Event">{String.replace(event.event_type, "_", " ")}</:col>
+            <:col :let={event} label="Fit">{event.fit_score}</:col>
+            <:col :let={event} label="Warmth">{event.warmth_score}</:col>
+          </.table>
+        </section>
       </div>
     </div>
     """
   end
+
+  attr :label, :string, required: true
+  attr :value, :any, required: true
+
+  defp fact(assigns) do
+    ~H"""
+    <div class="flex items-center justify-between gap-4">
+      <span class="text-zinc-500">{@label}</span>
+      <span class="font-medium text-zinc-950">{@value || "-"}</span>
+    </div>
+    """
+  end
+
+  defp score_summary(history) do
+    %{
+      fit: latest_payload(history, "fit_scored"),
+      warmth: latest_payload(history, "warmth_threshold_crossed")
+    }
+  end
+
+  defp workflow_audit(history) do
+    history
+    |> Enum.filter(&(&1.event_type in @workflow_event_types))
+    |> Enum.map(fn event ->
+      payload = event.payload || %{}
+
+      %{
+        event: event,
+        action: workflow_action(event.event_type),
+        stage: humanize(payload["stage"]),
+        status: humanize(payload["workflow_status"]),
+        reason: payload["pause_reason"] || "-"
+      }
+    end)
+  end
+
+  defp latest_payload(history, event_type) do
+    case Enum.find(history, &(&1.event_type == event_type)) do
+      nil -> nil
+      event -> event.payload || %{}
+    end
+  end
+
+  defp yes_no(true), do: "yes"
+  defp yes_no(false), do: "no"
+  defp yes_no(value), do: value
+
+  defp workflow_action("workflow_started"), do: "Started"
+  defp workflow_action("workflow_paused"), do: "Paused"
+  defp workflow_action("workflow_resumed"), do: "Resumed"
+  defp workflow_action("workflow_frozen"), do: "Frozen"
+  defp workflow_action(event_type), do: humanize(event_type)
+
+  defp humanize(nil), do: "-"
+
+  defp humanize(value) when is_binary(value) do
+    value
+    |> String.replace("_", " ")
+    |> String.capitalize()
+  end
+
+  defp band(nil), do: ""
+  defp band(value), do: "(#{value})"
 end

@@ -108,6 +108,52 @@ describe("runAction — happy path", () => {
     expect(log.clicks).toBe(2); // box click + Post click
   });
 
+  it("message: types the approved body and clicks Send", async () => {
+    const { launcher, log } = makeMockLauncher();
+    const res = await runAction(
+      req({
+        action: "message",
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: "Hi Jane, enjoyed your recent post. Open to comparing notes?",
+        },
+      }),
+      { launcher, sessionPath },
+    );
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.events[0]?.event_type).toBe("message_sent");
+      expect(res.result.action).toBe("message");
+      expect(res.result.sent).toBe(true);
+    }
+    expect(log.typed).toContain("Hi Jane, enjoyed your recent post. Open to comparing notes?");
+    expect(log.clicks).toBe(3); // Message button + composer click + Send click
+  });
+
+  it("message dry_run: types but does not click Send", async () => {
+    const { launcher, log } = makeMockLauncher();
+    const res = await runAction(
+      req({
+        action: "message",
+        dry_run: true,
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: "Approved draft text.",
+        },
+      }),
+      { launcher, sessionPath },
+    );
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.result.sent).toBe(false);
+      expect(res.events[0]?.payload.dry_run).toBe(true);
+    }
+    expect(log.typed).toContain("Approved draft text.");
+    expect(log.clicks).toBe(2); // Message button + composer click, no Send click
+  });
+
   it("pins the per-user proxy on the context (never shared)", async () => {
     const { launcher, log } = makeMockLauncher();
     await runAction(req(), { launcher, sessionPath });

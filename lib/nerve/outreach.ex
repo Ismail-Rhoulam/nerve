@@ -67,9 +67,43 @@ defmodule Nerve.Outreach do
     end)
   end
 
+  @doc "Pending approval queue rows enriched with the prospect context the operator needs."
+  @spec list_pending_reviews(Tenant.t()) :: [
+          %{id: Ecto.UUID.t(), draft: Draft.t(), prospect: Prospect.t()}
+        ]
+  def list_pending_reviews(%Tenant{} = tenant) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.all(
+        from d in Draft,
+          join: p in Prospect,
+          on: p.id == d.prospect_id,
+          where: d.status == "pending",
+          order_by: [desc: d.inserted_at],
+          select: %{id: d.id, draft: d, prospect: p}
+      )
+    end)
+  end
+
   @spec get_draft!(Tenant.t(), Ecto.UUID.t()) :: Draft.t()
   def get_draft!(%Tenant{} = tenant, id),
     do: Tenancy.with_tenant(tenant, fn -> Repo.get!(Draft, id) end)
+
+  @spec get_review!(Tenant.t(), Ecto.UUID.t()) :: %{
+          id: Ecto.UUID.t(),
+          draft: Draft.t(),
+          prospect: Prospect.t()
+        }
+  def get_review!(%Tenant{} = tenant, id) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.one!(
+        from d in Draft,
+          join: p in Prospect,
+          on: p.id == d.prospect_id,
+          where: d.id == ^id,
+          select: %{id: d.id, draft: d, prospect: p}
+      )
+    end)
+  end
 
   @doc """
   The human approval gate — the only path `pending → approved`. Body may be edited.
@@ -106,15 +140,18 @@ defmodule Nerve.Outreach do
     end
   end
 
-  @spec reject_draft(Tenant.t(), Ecto.UUID.t(), Ecto.UUID.t()) :: {:ok, Draft.t()}
+  @spec reject_draft(Tenant.t(), Ecto.UUID.t(), Ecto.UUID.t()) ::
+          {:ok, Draft.t()} | {:error, Ecto.Changeset.t()}
   def reject_draft(%Tenant{} = tenant, id, approver_id) do
-    {:ok, draft} =
+    result =
       Tenancy.with_tenant(tenant, fn ->
         Repo.get!(Draft, id) |> Draft.reject_changeset(approver_id) |> Repo.update()
       end)
 
-    broadcast(tenant, {:draft_resolved, draft})
-    {:ok, draft}
+    with {:ok, draft} <- result do
+      broadcast(tenant, {:draft_resolved, draft})
+      {:ok, draft}
+    end
   end
 
   @doc """

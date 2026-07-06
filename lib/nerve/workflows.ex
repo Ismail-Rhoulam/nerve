@@ -19,14 +19,14 @@ defmodule Nerve.Workflows do
       Nerve.Prospects,
       Nerve.Scoring,
       Nerve.Outreach,
+      Nerve.Events,
       Nerve.BrowserOps,
       Nerve.Scheduler,
       Nerve.Pilot
     ],
     exports: [Supervisor, ActionWorker]
 
-  require Logger
-  alias Nerve.{Repo, Tenancy, Prospects, Scoring, Outreach, BrowserOps, Scheduler, Pilot}
+  alias Nerve.{Repo, Tenancy, Prospects, Scoring, Outreach, Events, BrowserOps, Scheduler, Pilot}
   alias Nerve.Tenancy.Tenant
   alias Nerve.Prospects.Prospect
   alias Nerve.Workflows.{State, ProspectServer, ActionWorker}
@@ -34,6 +34,7 @@ defmodule Nerve.Workflows do
   @cadence_min_days 3
   @cadence_max_days 5
   @warmth_recheck_seconds 6 * 3600
+  @terminal_stages ~w(done sql frozen)
 
   # --- Lifecycle -------------------------------------------------------------
 
@@ -49,6 +50,195 @@ defmodule Nerve.Workflows do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
       other -> other
+    end
+  end
+
+  @doc """
+  Starts a prospect workflow from the prioritized queue.
+
+  This is the operator-safe entrypoint: it refuses low-Fit or terminal prospects,
+  creates the durable state, starts the supervised process, and schedules the
+  first workflow tick. Later stages still enforce windows, quotas, and the human
+  approval gate before any outreach message is sent.
+  """
+  @spec start_from_queue(Tenant.t(), Prospect.t()) ::
+          {:ok, State.t()}
+          | {:error, :not_startable | :workflow_paused | :workflow_terminal | term()}
+  def start_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
+    case Prospects.priority_entry(prospect) do
+      %{category: category} when category in [:low_fit, :paused_or_done] ->
+        {:error, :not_startable}
+
+      _entry ->
+        do_start_from_queue(tenant, prospect)
+    end
+  end
+
+  @doc "Summarizes a prospect workflow for operator UI surfaces."
+  @spec workflow_summary(Tenant.t(), Ecto.UUID.t()) :: map()
+  def workflow_summary(%Tenant{} = tenant, prospect_id) do
+    case get_state(tenant, prospect_id) do
+      nil ->
+        %{
+          status: :not_started,
+          label: "Not started",
+          stage: nil,
+          next_action_at: nil,
+          next_action_label: "Not scheduled",
+          can_start: true,
+          can_pause: false,
+          can_resume: false,
+          can_freeze: false
+        }
+
+      %State{stage: stage} = state when stage in @terminal_stages ->
+        %{
+          status: :done,
+          label: terminal_label(stage),
+          stage: stage,
+          next_action_at: state.next_action_at,
+          next_action_label: next_action_label(state.next_action_at),
+          can_start: false,
+          can_pause: false,
+          can_resume: false,
+          can_freeze: false
+        }
+
+      %State{paused: true, paused_reason: reason, stage: stage} = state ->
+        %{
+          status: :paused,
+          label: "Paused: #{reason || stage}",
+          stage: stage,
+          next_action_at: state.next_action_at,
+          next_action_label: next_action_label(state.next_action_at),
+          can_start: false,
+          can_pause: false,
+          can_resume: resumable_pause?(state),
+          can_freeze: true
+        }
+
+      %State{stage: stage} = state ->
+        %{
+          status: :running,
+          label: "Running: #{stage_label(stage)}",
+          stage: stage,
+          next_action_at: state.next_action_at,
+          next_action_label: next_action_label(state.next_action_at),
+          can_start: false,
+          can_pause: true,
+          can_resume: false,
+          can_freeze: true
+        }
+    end
+  end
+
+  @doc "Pauses an active workflow from the operator queue."
+  @spec pause_from_queue(Tenant.t(), Prospect.t()) ::
+          {:ok, State.t()}
+          | {:error, :workflow_not_started | :workflow_terminal | :approval_required | term()}
+  def pause_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
+    case get_state(tenant, prospect.id) do
+      nil ->
+        {:error, :workflow_not_started}
+
+      %State{stage: stage} when stage in @terminal_stages ->
+        {:error, :workflow_terminal}
+
+      %State{paused: true, paused_reason: "awaiting_message_approval"} ->
+        {:error, :approval_required}
+
+      %State{paused: true} = state ->
+        {:ok, state}
+
+      %State{} = state ->
+        updated = update_state(tenant, state, %{paused: true, paused_reason: "operator_pause"})
+
+        with {:ok, _event} <-
+               append_workflow_event(tenant, prospect, updated, "workflow_paused", %{
+                 "source" => "operator_queue",
+                 "workflow_status" => "paused",
+                 "pause_reason" => "operator_pause"
+               }) do
+          {:ok, updated}
+        end
+    end
+  end
+
+  @doc "Resumes an operator-paused workflow without bypassing message approval."
+  @spec resume_from_queue(Tenant.t(), Prospect.t()) ::
+          {:ok, State.t()}
+          | {:error,
+             :workflow_not_started
+             | :workflow_terminal
+             | :workflow_not_paused
+             | :approval_required
+             | term()}
+  def resume_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
+    case get_state(tenant, prospect.id) do
+      nil ->
+        {:error, :workflow_not_started}
+
+      %State{stage: stage} when stage in @terminal_stages ->
+        {:error, :workflow_terminal}
+
+      %State{paused: false} ->
+        {:error, :workflow_not_paused}
+
+      %State{paused: true, paused_reason: "awaiting_message_approval"} ->
+        {:error, :approval_required}
+
+      %State{} = state ->
+        pause_reason = state.paused_reason || "operator_pause"
+
+        updated =
+          update_state(tenant, state, %{
+            paused: false,
+            paused_reason: nil,
+            next_action_at: DateTime.utc_now()
+          })
+
+        with {:ok, _event} <-
+               append_workflow_event(tenant, prospect, updated, "workflow_resumed", %{
+                 "source" => "operator_queue",
+                 "workflow_status" => "running",
+                 "pause_reason" => pause_reason
+               }),
+             {:ok, _job} <- enqueue_next(tenant.id, prospect.id, 0) do
+          {:ok, updated}
+        end
+    end
+  end
+
+  @doc "Freezes a workflow and the prospect lifecycle from the operator queue."
+  @spec freeze_from_queue(Tenant.t(), Prospect.t()) ::
+          {:ok, State.t()} | {:error, :workflow_not_started | :workflow_terminal | term()}
+  def freeze_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
+    case get_state(tenant, prospect.id) do
+      nil ->
+        {:error, :workflow_not_started}
+
+      %State{stage: stage} when stage in @terminal_stages ->
+        {:error, :workflow_terminal}
+
+      %State{} = state ->
+        {:ok, _prospect} = Prospects.update_lifecycle(tenant, prospect, %{status: "frozen"})
+
+        updated =
+          update_state(tenant, state, %{
+            stage: "frozen",
+            paused: true,
+            paused_reason: "operator_freeze",
+            next_action_at: nil
+          })
+
+        with {:ok, _event} <-
+               append_workflow_event(tenant, prospect, updated, "workflow_frozen", %{
+                 "source" => "operator_queue",
+                 "workflow_status" => "frozen",
+                 "pause_reason" => "operator_freeze"
+               }) do
+          {:ok, updated}
+        end
     end
   end
 
@@ -94,6 +284,69 @@ defmodule Nerve.Workflows do
     end)
   end
 
+  defp do_start_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
+    case get_state(tenant, prospect.id) do
+      nil ->
+        with {:ok, _pid} <- start_prospect(tenant, prospect),
+             state <- get_state(tenant, prospect.id),
+             state <- update_state(tenant, state, %{next_action_at: DateTime.utc_now()}),
+             {:ok, _event} <-
+               append_workflow_event(tenant, prospect, state, "workflow_started", %{
+                 "source" => "operator_queue",
+                 "workflow_status" => "running"
+               }),
+             {:ok, _job} <- enqueue_next(tenant.id, prospect.id, 0) do
+          {:ok, state}
+        end
+
+      %State{paused: true} ->
+        {:error, :workflow_paused}
+
+      %State{stage: stage} when stage in @terminal_stages ->
+        {:error, :workflow_terminal}
+
+      %State{} = state ->
+        {:ok, state}
+    end
+  end
+
+  defp terminal_label("done"), do: "Done"
+  defp terminal_label("sql"), do: "SQL handoff"
+  defp terminal_label("frozen"), do: "Frozen"
+
+  defp resumable_pause?(%State{paused_reason: "awaiting_message_approval"}), do: false
+  defp resumable_pause?(%State{stage: stage}) when stage in @terminal_stages, do: false
+  defp resumable_pause?(%State{}), do: true
+
+  defp next_action_label(nil), do: "Not scheduled"
+
+  defp next_action_label(%DateTime{} = at) do
+    Calendar.strftime(at, "%b %d %H:%M UTC")
+  end
+
+  defp append_workflow_event(
+         %Tenant{} = tenant,
+         %Prospect{} = prospect,
+         %State{} = state,
+         event_type,
+         payload
+       ) do
+    Events.append(%{
+      tenant: tenant,
+      prospect_ref: prospect.prospect_ref,
+      event_type: event_type,
+      payload: Map.put(payload, "stage", state.stage),
+      fit_score: prospect.fit_score,
+      warmth_score: prospect.warmth_score
+    })
+  end
+
+  defp stage_label(stage) do
+    stage
+    |> String.replace("_", " ")
+    |> String.capitalize()
+  end
+
   def get_state(%Tenant{} = tenant, prospect_id) do
     Tenancy.with_tenant(tenant, fn -> Repo.get(State, prospect_id) end)
   end
@@ -121,20 +374,30 @@ defmodule Nerve.Workflows do
   possibly rescheduled), `{:cancel, reason}` (drop this tick), or `{:error, _}`
   (let Oban retry with backoff).
   """
-  @spec run_step(Tenant.t(), Prospect.t(), State.t()) :: :ok | {:cancel, String.t()} | {:error, term()}
+  @spec run_step(Tenant.t(), Prospect.t(), State.t()) ::
+          :ok | {:cancel, String.t()} | {:error, term()}
   def run_step(%Tenant{} = tenant, %Prospect{} = prospect, %State{} = state) do
     case stage_plan(prospect, state) do
       {:action, action, next_stage} ->
         do_action(tenant, prospect, state, action, next_stage)
 
       {:wait, seconds} ->
-        update_state(tenant, state, %{next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)})
+        update_state(tenant, state, %{
+          next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+        })
+
         enqueue_next(tenant.id, prospect.id, seconds)
         :ok
 
       {:draft_and_pause, :message} ->
         {:ok, draft} = Pilot.draft_message(tenant, prospect)
-        update_state(tenant, state, %{paused: true, paused_reason: "awaiting_message_approval", pending_draft_id: draft.id})
+
+        update_state(tenant, state, %{
+          paused: true,
+          paused_reason: "awaiting_message_approval",
+          pending_draft_id: draft.id
+        })
+
         :ok
 
       :done ->
@@ -164,7 +427,9 @@ defmodule Nerve.Workflows do
   # Strict sequence — never skip ahead on a cold profile (.docs/04 §3).
   defp stage_plan(_prospect, %State{stage: "follow"}), do: {:action, :follow, "like"}
   defp stage_plan(_prospect, %State{stage: "like"}), do: {:action, :like, "connect"}
-  defp stage_plan(_prospect, %State{stage: "connect"}), do: {:action, :connection_request, "wait_warmth"}
+
+  defp stage_plan(_prospect, %State{stage: "connect"}),
+    do: {:action, :connection_request, "wait_warmth"}
 
   defp stage_plan(prospect, %State{stage: "wait_warmth"}) do
     if Scoring.outreach_eligible?(prospect),
@@ -178,34 +443,61 @@ defmodule Nerve.Workflows do
 
   # A pure stage advance with no browser action (wait_warmth → outreach).
   defp do_action(tenant, _prospect, state, :__advance__, next_stage) do
-    update_state(tenant, state, %{stage: next_stage})
+    update_state(tenant, state, %{stage: next_stage, next_action_at: DateTime.utc_now()})
     enqueue_next(tenant.id, state.prospect_id, 0)
     :ok
   end
 
   defp do_action(tenant, prospect, state, action, next_stage) do
-    case Scheduler.reserve(tenant.id, action) do
-      :ok ->
-        case BrowserOps.dispatch(tenant, prospect, action, %{profile_url: prospect.linkedin_url}) do
-          {:ok, :done} ->
-            after_action(tenant, prospect, state, action, next_stage)
-            :ok
+    with {:ok, params} <- dispatch_params(tenant, prospect, state, action),
+         :ok <- Scheduler.reserve(tenant.id, action) do
+      case BrowserOps.dispatch(tenant, prospect, action, params) do
+        {:ok, :done} ->
+          after_action(tenant, prospect, state, action, next_stage)
+          :ok
 
-          {:error, {:reauth_required, _health}} ->
-            update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
-            {:cancel, "session needs re-auth — paused for ops"}
+        {:error, {:reauth_required, _health}} ->
+          update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
+          {:cancel, "session needs re-auth — paused for ops"}
 
-          {:error, _reason} ->
-            {:error, :dispatch_failed}
-        end
-
-      {:error, cap} ->
+        {:error, _reason} ->
+          {:error, :dispatch_failed}
+      end
+    else
+      {:error, cap} when cap in [:daily_cap, :weekly_cap] ->
         # Cap reached: don't fire, don't drop the workflow — reschedule for the next
         # window so it resumes tomorrow (never fire late).
-        enqueue_next(tenant.id, prospect.id, seconds_to_tomorrow())
+        seconds = seconds_to_tomorrow()
+
+        update_state(tenant, state, %{
+          next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+        })
+
+        enqueue_next(tenant.id, prospect.id, seconds)
         {:cancel, "#{cap} — rescheduled to next window"}
+
+      {:error, :message_draft_not_approved} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "awaiting_message_approval"})
+        {:cancel, "message draft is not approved — paused for approval"}
     end
   end
+
+  defp dispatch_params(tenant, prospect, %State{pending_draft_id: draft_id}, :message)
+       when not is_nil(draft_id) do
+    draft = Outreach.get_draft!(tenant, draft_id)
+
+    if draft.status == "approved" and draft.kind == "message" and draft.prospect_id == prospect.id do
+      {:ok, %{profile_url: prospect.linkedin_url, message_body: draft.body}}
+    else
+      {:error, :message_draft_not_approved}
+    end
+  end
+
+  defp dispatch_params(_tenant, _prospect, _state, :message),
+    do: {:error, :message_draft_not_approved}
+
+  defp dispatch_params(_tenant, prospect, _state, _action),
+    do: {:ok, %{profile_url: prospect.linkedin_url}}
 
   defp after_action(tenant, prospect, state, action, next_stage) do
     if action == :connection_request do
@@ -224,8 +516,14 @@ defmodule Nerve.Workflows do
 
       update_state(tenant, state, %{stage: "done", pending_draft_id: nil})
     else
-      update_state(tenant, state, %{stage: next_stage})
-      enqueue_next(tenant.id, prospect.id, cadence_seconds())
+      seconds = cadence_seconds()
+
+      update_state(tenant, state, %{
+        stage: next_stage,
+        next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+      })
+
+      enqueue_next(tenant.id, prospect.id, seconds)
     end
   end
 

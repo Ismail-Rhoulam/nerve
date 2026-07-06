@@ -47,6 +47,10 @@ DOCS_03_EVENT_CATALOG = {
     "deal_lost",
     "account_warning",
     "account_restricted",
+    "workflow_started",
+    "workflow_paused",
+    "workflow_resumed",
+    "workflow_frozen",
 }
 
 
@@ -107,6 +111,7 @@ def test_text_sets_empty_by_default() -> None:
         "message_sent",
         "deal_won",
         "account_restricted",
+        "workflow_started",
     ],
 )
 def test_positive_record_passes(analyzer, event_type) -> None:
@@ -117,7 +122,13 @@ def test_positive_record_passes(analyzer, event_type) -> None:
 # --- Locking case 2: an undeclared field is rejected, across families --------
 @pytest.mark.parametrize(
     "event_type",
-    ["connection_accepted", "fit_scored", "message_replied", "account_warning"],
+    [
+        "connection_accepted",
+        "fit_scored",
+        "message_replied",
+        "account_warning",
+        "workflow_paused",
+    ],
 )
 def test_undeclared_field_rejected(analyzer, event_type) -> None:
     rec = _valid_record(event_type)

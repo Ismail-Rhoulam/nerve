@@ -15,8 +15,7 @@ defmodule NerveWeb.CoreComponents do
   def flash_group(assigns) do
     ~H"""
     <div id={@id} aria-live="polite">
-      <.flash kind={:info} flash={@flash} />
-      <.flash kind={:error} flash={@flash} />
+      <.flash kind={:info} flash={@flash} /> <.flash kind={:error} flash={@flash} />
     </div>
     """
   end
@@ -58,8 +57,8 @@ defmodule NerveWeb.CoreComponents do
     <button
       type={@type}
       class={[
-        "inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-3 py-2 text-sm font-semibold text-white",
-        "hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed",
+        "inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-3 py-2 text-sm font-semibold text-white shadow-sm",
+        "hover:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-zinc-950 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
         @class
       ]}
       {@rest}
@@ -80,7 +79,10 @@ defmodule NerveWeb.CoreComponents do
   attr :prompt, :string, default: nil
   attr :options, :list, default: []
   attr :multiple, :boolean, default: false
-  attr :rest, :global, include: ~w(autocomplete disabled min max readonly required rows step placeholder)
+
+  attr :rest, :global,
+    include: ~w(autocomplete disabled min max readonly required rows step placeholder)
+
   slot :inner_block
 
   def input(%{field: %Phoenix.HTML.FormField{} = field} = assigns) do
@@ -102,9 +104,9 @@ defmodule NerveWeb.CoreComponents do
     <div>
       <label class="flex items-center gap-2 text-sm text-zinc-700">
         <input type="hidden" name={@name} value="false" />
-        <input type="checkbox" id={@id} name={@name} value="true" checked={@checked} {@rest} />
-        {@label}
+        <input type="checkbox" id={@id} name={@name} value="true" checked={@checked} {@rest} /> {@label}
       </label>
+
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
     """
@@ -114,16 +116,18 @@ defmodule NerveWeb.CoreComponents do
     ~H"""
     <div>
       <.label for={@id}>{@label}</.label>
+
       <select
         id={@id}
         name={@name}
-        class="mt-1 block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm"
+        class="mt-1 block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm shadow-sm outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200"
         multiple={@multiple}
         {@rest}
       >
         <option :if={@prompt} value="">{@prompt}</option>
         {Phoenix.HTML.Form.options_for_select(@options, @value)}
       </select>
+
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
     """
@@ -137,9 +141,9 @@ defmodule NerveWeb.CoreComponents do
         id={@id}
         name={@name}
         class={[
-          "mt-1 block w-full rounded-lg border px-3 py-2 text-sm",
-          @errors == [] && "border-zinc-300",
-          @errors != [] && "border-rose-400"
+          "mt-1 block w-full rounded-lg border bg-white px-3 py-2 text-sm leading-6 shadow-sm outline-none focus:ring-2",
+          @errors == [] && "border-zinc-300 focus:border-zinc-500 focus:ring-zinc-200",
+          @errors != [] && "border-rose-400 focus:border-rose-500 focus:ring-rose-100"
         ]}
         {@rest}
       >{Phoenix.HTML.Form.normalize_value("textarea", @value)}</textarea>
@@ -152,15 +156,16 @@ defmodule NerveWeb.CoreComponents do
     ~H"""
     <div>
       <.label for={@id}>{@label}</.label>
+
       <input
         type={@type}
         name={@name}
         id={@id}
         value={Phoenix.HTML.Form.normalize_value(@type, @value)}
         class={[
-          "mt-1 block w-full rounded-lg border px-3 py-2 text-sm",
-          @errors == [] && "border-zinc-300",
-          @errors != [] && "border-rose-400"
+          "mt-1 block w-full rounded-lg border bg-white px-3 py-2 text-sm shadow-sm outline-none focus:ring-2",
+          @errors == [] && "border-zinc-300 focus:border-zinc-500 focus:ring-zinc-200",
+          @errors != [] && "border-rose-400 focus:border-rose-500 focus:ring-rose-100"
         ]}
         {@rest}
       />
@@ -193,12 +198,19 @@ defmodule NerveWeb.CoreComponents do
 
   def header(assigns) do
     ~H"""
-    <header class={["flex items-center justify-between gap-6 pb-4", @class]}>
-      <div>
-        <h1 class="text-xl font-semibold leading-8 text-zinc-900">{render_slot(@inner_block)}</h1>
-        <p :if={@subtitle != []} class="text-sm text-zinc-500">{render_slot(@subtitle)}</p>
+    <header class={[
+      "mb-5 flex flex-col gap-4 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end sm:justify-between",
+      @class
+    ]}>
+      <div class="min-w-0">
+        <h1 class="text-2xl font-semibold tracking-normal text-zinc-950">
+          {render_slot(@inner_block)}
+        </h1>
+        <p :if={@subtitle != []} class="mt-1 text-sm leading-6 text-zinc-600">
+          {render_slot(@subtitle)}
+        </p>
       </div>
-      <div class="flex gap-2">{render_slot(@actions)}</div>
+      <div class="flex flex-wrap gap-2">{render_slot(@actions)}</div>
     </header>
     """
   end
@@ -208,6 +220,7 @@ defmodule NerveWeb.CoreComponents do
   attr :row_id, :any, default: nil
   attr :row_click, :any, default: nil
   attr :row_item, :any, default: &Function.identity/1
+
   slot :col, required: true do
     attr :label, :string
   end
@@ -219,28 +232,68 @@ defmodule NerveWeb.CoreComponents do
       end
 
     ~H"""
-    <table id={@id} class="w-full text-left text-sm">
-      <thead class="border-b border-zinc-200 text-xs uppercase text-zinc-500">
-        <tr>
-          <th :for={col <- @col} class="px-3 py-2 font-medium">{col[:label]}</th>
-        </tr>
-      </thead>
-      <tbody id={"#{@id}-body"} phx-update={match?(%Phoenix.LiveView.LiveStream{}, @rows) && "stream"}>
-        <tr
-          :for={row <- @rows}
-          id={@row_id && @row_id.(row)}
-          class="border-b border-zinc-100 hover:bg-zinc-50"
-        >
-          <td
-            :for={col <- @col}
-            phx-click={@row_click && @row_click.(row)}
-            class={["px-3 py-3", @row_click && "cursor-pointer"]}
+    <div class="overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-sm">
+      <div class="overflow-x-auto">
+        <table id={@id} class="w-full min-w-full text-left text-sm">
+          <thead class="border-b border-zinc-200 bg-zinc-50 text-xs uppercase text-zinc-500">
+            <tr>
+              <th :for={col <- @col} class="whitespace-nowrap px-4 py-3 font-semibold">
+                {col[:label]}
+              </th>
+            </tr>
+          </thead>
+          <tbody
+            id={"#{@id}-body"}
+            phx-update={match?(%Phoenix.LiveView.LiveStream{}, @rows) && "stream"}
+            class="divide-y divide-zinc-100"
           >
-            {render_slot(col, @row_item.(row))}
-          </td>
-        </tr>
-      </tbody>
-    </table>
+            <tr
+              :for={row <- @rows}
+              id={@row_id && @row_id.(row)}
+              class="bg-white transition hover:bg-zinc-50"
+            >
+              <td
+                :for={col <- @col}
+                phx-click={@row_click && @row_click.(row)}
+                class={["px-4 py-3 align-top text-zinc-700", @row_click && "cursor-pointer"]}
+              >
+                {render_slot(col, @row_item.(row))}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    """
+  end
+
+  attr :navigate, :string, required: true
+  attr :icon, :string, required: true
+  attr :label, :string, required: true
+
+  def nav_link(assigns) do
+    ~H"""
+    <.link
+      navigate={@navigate}
+      class="flex items-center gap-3 rounded-lg px-3 py-2.5 font-medium text-zinc-300 transition hover:bg-white/10 hover:text-white"
+    >
+      <.icon name={@icon} class="size-5 text-zinc-400" />
+      <span>{@label}</span>
+    </.link>
+    """
+  end
+
+  attr :navigate, :string, required: true
+  attr :label, :string, required: true
+
+  def mobile_nav(assigns) do
+    ~H"""
+    <.link
+      navigate={@navigate}
+      class="whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-medium text-zinc-700 shadow-sm"
+    >
+      {@label}
+    </.link>
     """
   end
 
