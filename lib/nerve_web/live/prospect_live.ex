@@ -89,6 +89,7 @@ defmodule NerveWeb.ProspectLive do
     <.header>
       {@prospect.full_name || "Prospect"}
       <:subtitle>{@prospect.title} - {@prospect.company_name}</:subtitle>
+
       <:actions>
         <.button phx-click="rescore">
           <.icon name="hero-arrow-path" class="size-4" /> Rescore
@@ -100,6 +101,7 @@ defmodule NerveWeb.ProspectLive do
       <div class="space-y-4 lg:col-span-1">
         <section class="nerve-panel p-4 text-sm">
           <p class="nerve-kicker mb-3">Current state</p>
+
           <div class="grid grid-cols-2 gap-3">
             <div class="rounded-lg bg-zinc-50 p-3">
               <span class="text-xs font-medium text-zinc-500">Fit</span>
@@ -107,6 +109,7 @@ defmodule NerveWeb.ProspectLive do
                 {@prospect.fit_score || "-"} {band(@prospect.fit_band)}
               </div>
             </div>
+
             <div class="rounded-lg bg-amber-50 p-3">
               <span class="text-xs font-medium text-amber-700">Warmth</span>
               <div class="mt-1 font-semibold text-amber-800">{@prospect.warmth_score || 0}</div>
@@ -125,6 +128,7 @@ defmodule NerveWeb.ProspectLive do
 
         <section :if={@score_summary.fit} class="nerve-panel p-4 text-sm">
           <h3 class="mb-3 text-sm font-semibold text-zinc-900">Fit explanation</h3>
+
           <div class="space-y-2">
             <.fact label="Score band" value={@score_summary.fit["fit_score_band"]} />
             <.fact label="Role" value={@score_summary.fit["role_match"]} />
@@ -138,6 +142,7 @@ defmodule NerveWeb.ProspectLive do
 
         <section :if={@score_summary.warmth} class="nerve-panel p-4 text-sm">
           <h3 class="mb-3 text-sm font-semibold text-zinc-900">Warmth explanation</h3>
+
           <div class="space-y-2">
             <.fact label="Score band" value={@score_summary.warmth["warmth_score_band"]} />
             <.fact label="Eligible" value={yes_no(@score_summary.warmth["warmth_eligible"])} />
@@ -156,8 +161,7 @@ defmodule NerveWeb.ProspectLive do
             type="textarea"
             label="Post content (comment context - post only)"
             rows="3"
-          />
-          <.input field={@comment_form[:post_url]} type="text" label="Post URL (optional)" />
+          /> <.input field={@comment_form[:post_url]} type="text" label="Post URL (optional)" />
           <.button type="submit" class="w-full">
             <.icon name="hero-chat-bubble-left" class="size-4" /> Draft comment
           </.button>
@@ -195,9 +199,9 @@ defmodule NerveWeb.ProspectLive do
                   {Calendar.strftime(entry.event.occurred_at, "%b %d %H:%M")}
                 </span>
               </div>
+
               <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-500">
-                <span>Stage: {entry.stage}</span>
-                <span>Status: {entry.status}</span>
+                <span>Stage: {entry.stage}</span> <span>Status: {entry.status}</span>
                 <span :if={entry.reason != "-"}>Reason: {entry.reason}</span>
               </div>
             </div>
@@ -213,8 +217,11 @@ defmodule NerveWeb.ProspectLive do
             <:col :let={event} label="When">
               {Calendar.strftime(event.occurred_at, "%b %d %H:%M")}
             </:col>
+
             <:col :let={event} label="Event">{String.replace(event.event_type, "_", " ")}</:col>
+
             <:col :let={event} label="Fit">{event.fit_score}</:col>
+
             <:col :let={event} label="Warmth">{event.warmth_score}</:col>
           </.table>
         </section>

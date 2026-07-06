@@ -87,11 +87,14 @@ defmodule NerveWeb.ApprovalQueueLive do
         <span class="flex size-10 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
           <.icon name="hero-inbox-stack" class="size-5" />
         </span>
+
         <div>
           <p class="font-semibold text-zinc-950">{@pending_count} pending reviews</p>
+
           <p class="text-sm text-zinc-600">Messages and comments stay human-approved.</p>
         </div>
       </div>
+
       <span class="inline-flex w-fit rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
         Human gate active
       </span>
@@ -101,6 +104,7 @@ defmodule NerveWeb.ApprovalQueueLive do
       <div :for={{dom_id, review} <- @streams.drafts} id={dom_id}>
         <.draft_card review={review} />
       </div>
+
       <div
         id="queue-empty"
         class="hidden only:block rounded-lg border border-dashed border-zinc-300 bg-white p-8 text-center text-zinc-500"
@@ -130,6 +134,7 @@ defmodule NerveWeb.ApprovalQueueLive do
             <span class="text-xs text-zinc-400">{@draft.generated_by}</span>
             <span class="text-xs text-zinc-400">{format_time(@draft.inserted_at)}</span>
           </div>
+
           <div class="mt-2">
             <.link
               navigate={~p"/prospects/#{@prospect.id}"}
@@ -137,6 +142,7 @@ defmodule NerveWeb.ApprovalQueueLive do
             >
               {@prospect.full_name || "Prospect"}
             </.link>
+
             <p class="mt-0.5 break-words text-sm text-zinc-500">
               {@prospect.title || "Role unknown"} - {@prospect.company_name || "Company unknown"}
             </p>
@@ -151,17 +157,16 @@ defmodule NerveWeb.ApprovalQueueLive do
       </div>
 
       <form id={"approve-#{@draft.id}"} phx-submit="approve" class="mt-4">
-        <input type="hidden" name="draft_id" value={@draft.id} />
-        <textarea
+        <input type="hidden" name="draft_id" value={@draft.id} /> <textarea
           name="body"
           rows="5"
           class="w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm leading-6 shadow-inner outline-none focus:border-zinc-500 focus:bg-white focus:ring-2 focus:ring-zinc-200"
         ><%= @draft.body %></textarea>
-
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <.button type="submit" phx-disable-with="Approving...">
             <.icon name="hero-check" class="size-4" /> Approve
           </.button>
+
           <button
             type="button"
             phx-click="reject"
@@ -170,12 +175,14 @@ defmodule NerveWeb.ApprovalQueueLive do
           >
             <.icon name="hero-x-mark" class="size-4" /> Reject
           </button>
+
           <.link
             navigate={~p"/approvals/#{@draft.id}"}
             class="inline-flex min-h-9 items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50"
           >
             <.icon name="hero-eye" class="size-4" /> Review
           </.link>
+
           <.link
             :if={@prospect.linkedin_url}
             href={@prospect.linkedin_url}
@@ -199,6 +206,7 @@ defmodule NerveWeb.ApprovalQueueLive do
     ~H"""
     <div class="min-w-20 rounded-lg border border-zinc-200 px-3 py-2">
       <div class="text-[11px] uppercase text-zinc-400">{@label}</div>
+
       <div class={["truncate text-sm font-semibold", score_class(@tone)]}>{@value}</div>
     </div>
     """

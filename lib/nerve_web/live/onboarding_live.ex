@@ -70,12 +70,13 @@ defmodule NerveWeb.OnboardingLive do
           <span class="flex size-10 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
             <.icon name="hero-user-group" class="size-5" />
           </span>
+
           <div>
             <h3 class="font-semibold text-zinc-950">Who</h3>
+
             <p class="text-sm text-zinc-600">Fit filters for the ideal customer profile.</p>
           </div>
         </div>
-
         <.input field={@form[:name]} label="Campaign name" required />
         <.input
           field={@form[:titles]}
@@ -94,8 +95,7 @@ defmodule NerveWeb.OnboardingLive do
             {"Manager", "manager"},
             {"IC", "ic"}
           ]}
-        />
-        <.input field={@form[:industries]} label="Industries" placeholder="SaaS, Fintech" />
+        /> <.input field={@form[:industries]} label="Industries" placeholder="SaaS, Fintech" />
         <.input field={@form[:geos]} label="Geographies" placeholder="Spain, UK" />
         <.input
           field={@form[:company_size_bands]}
@@ -109,12 +109,13 @@ defmodule NerveWeb.OnboardingLive do
           <span class="flex size-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
             <.icon name="hero-signal" class="size-5" />
           </span>
+
           <div>
             <h3 class="font-semibold text-zinc-950">Where</h3>
+
             <p class="text-sm text-zinc-600">Signal sources that reveal warmer prospects.</p>
           </div>
         </div>
-
         <.input field={@form[:post_urls]} type="textarea" rows="3" label="Seed post URLs" />
         <.input
           field={@form[:account_urls]}
@@ -140,15 +141,18 @@ defmodule NerveWeb.OnboardingLive do
 
       <aside class="nerve-panel p-5">
         <p class="nerve-kicker">Active ICPs</p>
+
         <div
           :if={@existing == []}
           class="mt-4 rounded-lg border border-dashed border-zinc-300 p-4 text-sm text-zinc-500"
         >
           No active ICP yet.
         </div>
+
         <ul :if={@existing != []} class="mt-4 space-y-3 text-sm">
           <li :for={icp <- @existing} class="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
             <p class="font-semibold text-zinc-950">{icp.name}</p>
+
             <p class="mt-1 text-xs text-zinc-500">
               cap {icp.daily_source_cap}/day - {source_count(icp)} signal sources
             </p>

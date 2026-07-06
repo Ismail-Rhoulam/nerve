@@ -206,10 +206,12 @@ defmodule NerveWeb.CoreComponents do
         <h1 class="text-2xl font-semibold tracking-normal text-zinc-950">
           {render_slot(@inner_block)}
         </h1>
+
         <p :if={@subtitle != []} class="mt-1 text-sm leading-6 text-zinc-600">
           {render_slot(@subtitle)}
         </p>
       </div>
+
       <div class="flex flex-wrap gap-2">{render_slot(@actions)}</div>
     </header>
     """
@@ -242,6 +244,7 @@ defmodule NerveWeb.CoreComponents do
               </th>
             </tr>
           </thead>
+
           <tbody
             id={"#{@id}-body"}
             phx-update={match?(%Phoenix.LiveView.LiveStream{}, @rows) && "stream"}
@@ -277,8 +280,7 @@ defmodule NerveWeb.CoreComponents do
       navigate={@navigate}
       class="flex items-center gap-3 rounded-lg px-3 py-2.5 font-medium text-zinc-300 transition hover:bg-white/10 hover:text-white"
     >
-      <.icon name={@icon} class="size-5 text-zinc-400" />
-      <span>{@label}</span>
+      <.icon name={@icon} class="size-5 text-zinc-400" /> <span>{@label}</span>
     </.link>
     """
   end

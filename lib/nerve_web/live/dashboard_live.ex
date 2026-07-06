@@ -22,6 +22,7 @@ defmodule NerveWeb.DashboardLive do
     <section class="mb-5 grid gap-4 lg:grid-cols-[1.4fr_1fr]">
       <div class="nerve-panel p-5">
         <p class="nerve-kicker">Pilot health</p>
+
         <div class="mt-3 grid gap-4 sm:grid-cols-3">
           <.status_fact
             label="Connection accept"
@@ -43,12 +44,15 @@ defmodule NerveWeb.DashboardLive do
 
       <div class="nerve-panel p-5">
         <p class="nerve-kicker">Operating mode</p>
+
         <div class="mt-3 flex items-center gap-3">
           <span class="flex size-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
             <.icon name="hero-shield-check" class="size-5" />
           </span>
+
           <div>
             <p class="font-semibold text-zinc-950">Human approval active</p>
+
             <p class="text-sm text-zinc-600">Drafts wait for review before outreach is sent.</p>
           </div>
         </div>
@@ -111,10 +115,12 @@ defmodule NerveWeb.DashboardLive do
       <div class="flex items-start justify-between gap-3">
         <div>
           <div class="text-2xl font-semibold text-zinc-950">{@value}</div>
+
           <div class="mt-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">
             {@label}
           </div>
         </div>
+
         <span class="rounded-lg bg-zinc-100 p-2 text-zinc-500">
           <.icon name={@icon} class="size-5" />
         </span>
@@ -131,6 +137,7 @@ defmodule NerveWeb.DashboardLive do
     ~H"""
     <div class="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
       <div class={["text-lg font-semibold", tone_class(@tone)]}>{@value}</div>
+
       <div class="mt-1 text-xs font-medium text-zinc-500">{@label}</div>
     </div>
     """

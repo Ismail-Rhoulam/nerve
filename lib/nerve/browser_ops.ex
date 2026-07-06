@@ -9,7 +9,9 @@ defmodule Nerve.BrowserOps do
     * emits the corresponding OUTBOUND event (tagged so it never inflates warmth);
     * exposes the two shift-manager telemetry numbers (queue depth, slot utilization).
   """
-  use Boundary, deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Events, Nerve.Prospects], exports: []
+  use Boundary,
+    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Events, Nerve.Prospects],
+    exports: []
 
   alias Nerve.Events
   alias Nerve.Tenancy.Tenant

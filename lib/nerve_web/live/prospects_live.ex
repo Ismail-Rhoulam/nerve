@@ -40,17 +40,21 @@ defmodule NerveWeb.ProspectsLive do
       <:col :let={{_id, p}} label="Prospect">
         <div class="min-w-48">
           <div class="font-semibold text-zinc-950">{p.full_name || "-"}</div>
+
           <div class="text-xs text-zinc-500">{p.title || "Role unknown"}</div>
         </div>
       </:col>
+
       <:col :let={{_id, p}} label="Company">
         <span class="font-medium text-zinc-800">{p.company_name || "-"}</span>
       </:col>
+
       <:col :let={{_id, p}} label="Fit">
         <.pill tone={fit_tone(p.fit_band)}>
           {p.fit_score || "-"} {p.fit_band && "(#{p.fit_band})"}
         </.pill>
       </:col>
+
       <:col :let={{_id, p}} label="Warmth">
         <div class="flex min-w-28 items-center gap-2">
           <div class="h-2 w-16 overflow-hidden rounded-full bg-zinc-100">
@@ -59,11 +63,13 @@ defmodule NerveWeb.ProspectsLive do
           <span class="font-semibold text-zinc-800">{p.warmth_score || 0}</span>
         </div>
       </:col>
+
       <:col :let={{_id, p}} label="Connected">
         <.pill tone={if p.connected, do: "emerald", else: "zinc"}>
           {if p.connected, do: "yes", else: "no"}
         </.pill>
       </:col>
+
       <:col :let={{_id, p}} label="Status">
         <.pill tone={status_tone(p.status)}>{p.status}</.pill>
       </:col>
@@ -82,8 +88,10 @@ defmodule NerveWeb.ProspectsLive do
       <div class="flex items-center justify-between gap-3">
         <div>
           <p class="nerve-kicker">{@label}</p>
+
           <p class="mt-1 text-2xl font-semibold text-zinc-950">{@value}</p>
         </div>
+
         <span class={["rounded-lg p-2", stat_icon_class(@tone)]}>
           <.icon name={@icon} class="size-5" />
         </span>

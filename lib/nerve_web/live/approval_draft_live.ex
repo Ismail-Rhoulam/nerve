@@ -67,6 +67,7 @@ defmodule NerveWeb.ApprovalDraftLive do
     <.header>
       Review draft
       <:subtitle>{@review.prospect.full_name || "Prospect"} - {@review.draft.kind}</:subtitle>
+
       <:actions>
         <.link
           navigate={~p"/approvals"}
@@ -83,11 +84,14 @@ defmodule NerveWeb.ApprovalDraftLive do
           <span class="flex size-10 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
             <.icon name="hero-user-circle" class="size-5" />
           </span>
+
           <div>
             <h2 class="font-semibold text-zinc-950">Prospect</h2>
+
             <p class="text-xs text-zinc-500">Context for approval</p>
           </div>
         </div>
+
         <div class="mt-4 space-y-3">
           <.fact label="Name" value={@review.prospect.full_name || "-"} />
           <.fact label="Role" value={@review.prospect.title || "-"} />
@@ -95,8 +99,7 @@ defmodule NerveWeb.ApprovalDraftLive do
           <.fact
             label="Fit"
             value={"#{@review.prospect.fit_score || "-"} #{band(@review.prospect.fit_band)}"}
-          />
-          <.fact label="Warmth" value={@review.prospect.warmth_score || 0} />
+          /> <.fact label="Warmth" value={@review.prospect.warmth_score || 0} />
           <.fact label="Connected" value={if @review.prospect.connected, do: "yes", else: "no"} />
           <.fact label="Status" value={@review.prospect.status} />
         </div>
@@ -122,13 +125,11 @@ defmodule NerveWeb.ApprovalDraftLive do
         </div>
 
         <form id={"approve-#{@review.draft.id}"} phx-submit="approve">
-          <input type="hidden" name="draft_id" value={@review.draft.id} />
-          <textarea
+          <input type="hidden" name="draft_id" value={@review.draft.id} /> <textarea
             name="body"
             rows="12"
             class="w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm leading-6 shadow-inner outline-none focus:border-zinc-500 focus:bg-white focus:ring-2 focus:ring-zinc-200"
           ><%= @review.draft.body %></textarea>
-
           <p :if={@review.draft.context_ref} class="mt-2 break-all text-xs text-zinc-500">
             {@review.draft.context_ref}
           </p>
@@ -137,6 +138,7 @@ defmodule NerveWeb.ApprovalDraftLive do
             <.button type="submit" phx-disable-with="Approving...">
               <.icon name="hero-check" class="size-4" /> Approve
             </.button>
+
             <button
               type="button"
               phx-click="reject"

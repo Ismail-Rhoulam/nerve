@@ -55,8 +55,10 @@ defmodule NerveWeb.EventLogLive do
           <span class="flex size-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
             <.icon name="hero-signal" class="size-5" />
           </span>
+
           <div>
             <p class="font-semibold text-zinc-950">Inbound signal</p>
+
             <p class="text-sm text-zinc-600">Use this when a prospect acts first.</p>
           </div>
         </div>
@@ -85,7 +87,9 @@ defmodule NerveWeb.EventLogLive do
 
       <aside class="nerve-panel p-5">
         <p class="nerve-kicker">Last action</p>
+
         <p :if={@last} class="mt-3 text-sm leading-6 text-zinc-700">{@last}</p>
+
         <p :if={!@last} class="mt-3 text-sm leading-6 text-zinc-500">
           No event logged in this session yet.
         </p>

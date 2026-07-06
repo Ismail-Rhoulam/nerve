@@ -80,16 +80,21 @@ defmodule NerveWeb.ActionQueueLive do
     <section class="mb-5 grid gap-4 lg:grid-cols-[1fr_1fr_1.3fr]">
       <div class="nerve-panel p-4">
         <p class="nerve-kicker">Recommended today</p>
+
         <p class="mt-1 text-2xl font-semibold text-zinc-950">{length(@queue)}</p>
       </div>
+
       <div class="nerve-panel p-4">
         <p class="nerve-kicker">Daily cap</p>
+
         <p class="mt-1 text-2xl font-semibold text-zinc-950">{@daily_cap}</p>
       </div>
+
       <div class="nerve-panel flex items-center gap-3 p-4">
         <span class="flex size-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
           <.icon name="hero-clock" class="size-5" />
         </span>
+
         <p class="text-sm leading-6 text-zinc-600">
           Pilot runs <strong class="text-zinc-950">below</strong>
           safe limits. Every workflow still respects approvals and quotas.
@@ -102,6 +107,7 @@ defmodule NerveWeb.ActionQueueLive do
       rows={Enum.with_index(@queue, 1)}
     >
       <:col :let={{_entry, i}} label="#">{i}</:col>
+
       <:col :let={{entry, _i}} label="Name">
         <.link
           navigate={~p"/prospects/#{entry.prospect.id}"}
@@ -110,23 +116,31 @@ defmodule NerveWeb.ActionQueueLive do
           {entry.prospect.full_name || "-"}
         </.link>
       </:col>
+
       <:col :let={{entry, _i}} label="Priority">
         <span class={category_class(entry.category)}>{category_label(entry.category)}</span>
       </:col>
+
       <:col :let={{entry, _i}} label="Fit">
         <span class="font-semibold text-zinc-900">
           {entry.prospect.fit_score} ({entry.prospect.fit_band})
         </span>
       </:col>
+
       <:col :let={{entry, _i}} label="Warmth">
         <span class="font-semibold text-amber-700">{entry.prospect.warmth_score}</span>
       </:col>
+
       <:col :let={{entry, _i}} label="Workflow">
         <span class={workflow_class(entry.workflow.status)}>{entry.workflow.label}</span>
       </:col>
+
       <:col :let={{entry, _i}} label="Next tick">{entry.workflow.next_action_label}</:col>
+
       <:col :let={{entry, _i}} label="Next step">{entry.next_action}</:col>
+
       <:col :let={{entry, _i}} label="Reason">{entry.reason}</:col>
+
       <:col :let={{entry, _i}} label="">
         <div class="flex flex-wrap gap-2">
           <button
@@ -138,6 +152,7 @@ defmodule NerveWeb.ActionQueueLive do
           >
             <.icon name="hero-play" class="size-4" /> Start
           </button>
+
           <button
             :if={entry.workflow.can_pause}
             type="button"
@@ -147,6 +162,7 @@ defmodule NerveWeb.ActionQueueLive do
           >
             <.icon name="hero-pause" class="size-4" /> Pause
           </button>
+
           <button
             :if={entry.workflow.can_resume}
             type="button"
@@ -156,6 +172,7 @@ defmodule NerveWeb.ActionQueueLive do
           >
             <.icon name="hero-play" class="size-4" /> Resume
           </button>
+
           <button
             :if={entry.workflow.can_freeze}
             type="button"
