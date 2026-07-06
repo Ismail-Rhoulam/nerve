@@ -1,0 +1,41 @@
+name: promotion-guard
+
+on:
+
+  pull_request:
+
+    branches: [stage, main]
+
+jobs:
+
+  check-source:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Enforce promotion topology
+
+        run: |
+
+          base="${{ github.base_ref }}"
+
+          head="${{ github.head_ref }}"
+
+          if [ "$base" = "main" ] && [ "$head" != "stage" ]; then
+
+            echo "::error::main only accepts promotions from stage (PR is from '$head')"
+
+            exit 1
+
+          fi
+
+          if [ "$base" = "stage" ] && [ "$head" != "dev" ]; then
+
+            echo "::error::stage only accepts promotions from dev (PR is from '$head')"
+
+            exit 1
+
+          fi
+
+          echo "Promotion topology OK: $head -> $base"
