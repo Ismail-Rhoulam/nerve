@@ -67,8 +67,14 @@ defmodule Nerve.Discovery do
 
     per_source = max(1, div(budget, 3))
 
-    post_cands = for url <- list(sig["post_urls"]), do: {"post_engagers", %{"post_url" => url, "include" => ["commenters", "reactors"]}}
-    acct_cands = for url <- list(sig["account_urls"]), do: {"account_activity", %{"account_url" => url, "max_posts" => 5}}
+    post_cands =
+      for url <- list(sig["post_urls"]),
+          do: {"post_engagers", %{"post_url" => url, "include" => ["commenters", "reactors"]}}
+
+    acct_cands =
+      for url <- list(sig["account_urls"]),
+          do: {"account_activity", %{"account_url" => url, "max_posts" => 5}}
+
     search_cands = search_jobs(sig, icp.targeting)
 
     (post_cands ++ acct_cands ++ search_cands)
@@ -82,7 +88,7 @@ defmodule Nerve.Discovery do
           []
       end
     end)
-    |> Enum.uniq_by(&(&1["linkedin_url"]))
+    |> Enum.uniq_by(& &1["linkedin_url"])
   end
 
   defp search_jobs(signals, targeting) do

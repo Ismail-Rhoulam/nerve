@@ -56,7 +56,10 @@ defmodule Nerve.Scheduler.ActionCap do
         pid
 
       [] ->
-        case DynamicSupervisor.start_child(Nerve.Scheduler.DynamicSupervisor, {__MODULE__, tenant_id}) do
+        case DynamicSupervisor.start_child(
+               Nerve.Scheduler.DynamicSupervisor,
+               {__MODULE__, tenant_id}
+             ) do
           {:ok, pid} -> pid
           {:error, {:already_started, pid}} -> pid
         end
@@ -136,7 +139,9 @@ defmodule Nerve.Scheduler.ActionCap do
   end
 
   defp reset_if_new_week(c, week_start) do
-    if c.week_start == week_start, do: c, else: %{c | week_start: week_start, weekly_conn_count: 0}
+    if c.week_start == week_start,
+      do: c,
+      else: %{c | week_start: week_start, weekly_conn_count: 0}
   end
 
   defp daily_cap(%{warmup_started_on: nil}, _today), do: @hard_daily_cap
@@ -175,7 +180,8 @@ defmodule Nerve.Scheduler.ActionCap do
       %Counters{}
       |> Counters.changeset(Map.put(attrs, :tenant_id, tenant.id))
       |> Repo.insert(
-        on_conflict: {:replace, [:day, :daily_count, :week_start, :weekly_conn_count, :updated_at]},
+        on_conflict:
+          {:replace, [:day, :daily_count, :week_start, :weekly_conn_count, :updated_at]},
         conflict_target: :tenant_id
       )
     end)

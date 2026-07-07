@@ -56,7 +56,9 @@ defmodule Nerve.PilotTest do
   end
 
   test "funnel_metrics reads the Day-14 success bar from the event log", %{tenant: t} do
-    {:ok, p} = Pilot.import_and_score(t, %{linkedin_url: "https://linkedin.com/in/y", fit_features: %{}})
+    {:ok, p} =
+      Pilot.import_and_score(t, %{linkedin_url: "https://linkedin.com/in/y", fit_features: %{}})
+
     {:ok, _} = Pilot.log_inbound(t, p, "connection_accepted")
 
     metrics = Pilot.funnel_metrics(t, @epoch)

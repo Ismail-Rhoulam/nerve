@@ -11,7 +11,8 @@ defmodule Nerve.Scoring.Client do
     post("/score/fit", body)
   end
 
-  @spec warmth([map()], DateTime.t(), boolean(), integer() | nil) :: {:ok, map()} | {:error, term()}
+  @spec warmth([map()], DateTime.t(), boolean(), integer() | nil) ::
+          {:ok, map()} | {:error, term()}
   def warmth(events, %DateTime{} = now, connected, pending_days) do
     post("/score/warmth", %{
       events: events,

@@ -17,8 +17,11 @@ defmodule Nerve.Scoring.Jobs.RecomputeWarmth do
       |> Prospects.actionable()
       |> Enum.each(fn prospect ->
         case Scoring.score_warmth(tenant, prospect) do
-          {:ok, _} -> :ok
-          {:error, reason} -> Logger.warning("warmth recompute failed for #{prospect.id}: #{inspect(reason)}")
+          {:ok, _} ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning("warmth recompute failed for #{prospect.id}: #{inspect(reason)}")
         end
       end)
     end

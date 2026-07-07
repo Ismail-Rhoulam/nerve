@@ -24,7 +24,11 @@ tenant =
 operator_email = System.get_env("PILOT_OPERATOR_EMAIL", "operator@pilot.test")
 operator_password = System.get_env("PILOT_OPERATOR_PASSWORD", "change-me-pilot-pass")
 
-case Accounts.register_user(tenant, %{email: operator_email, password: operator_password, role: "admin"}) do
+case Accounts.register_user(tenant, %{
+       email: operator_email,
+       password: operator_password,
+       role: "admin"
+     }) do
   {:ok, user} ->
     IO.puts("Created operator #{user.email} in workspace 'pilot'")
 

@@ -21,7 +21,11 @@ defmodule Nerve.Tenancy.Tenant do
     field :name, :string
     field :slug, :string
     field :timezone, :string, default: "Etc/UTC"
-    field :data_sharing_tier, Ecto.Enum, values: @data_sharing_tiers, default: :anonymized_benchmarks
+
+    field :data_sharing_tier, Ecto.Enum,
+      values: @data_sharing_tiers,
+      default: :anonymized_benchmarks
+
     field :status, Ecto.Enum, values: @statuses, default: :active
     field :warmup_started_on, :date
     # Cell routing (.docs/06): null db_dsn => the default box. Present even while
@@ -52,7 +56,9 @@ defmodule Nerve.Tenancy.Tenant do
     ])
     |> validate_required([:name, :slug, :timezone, :tenant_secret, :cell_id])
     |> update_change(:slug, &String.downcase/1)
-    |> validate_format(:slug, ~r/\A[a-z0-9-]+\z/, message: "lowercase letters, numbers, and dashes only")
+    |> validate_format(:slug, ~r/\A[a-z0-9-]+\z/,
+      message: "lowercase letters, numbers, and dashes only"
+    )
     |> validate_timezone()
     |> unique_constraint(:slug)
   end

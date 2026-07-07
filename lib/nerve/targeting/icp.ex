@@ -56,6 +56,11 @@ defmodule Nerve.Targeting.ICP do
 
     if any?,
       do: changeset,
-      else: add_error(changeset, :signals, "needs at least one source (post_urls, account_urls, or topics)")
+      else:
+        add_error(
+          changeset,
+          :signals,
+          "needs at least one source (post_urls, account_urls, or topics)"
+        )
   end
 end

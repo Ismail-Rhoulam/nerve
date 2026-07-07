@@ -10,7 +10,13 @@ defmodule Nerve.BrowserOps.Client do
   def execute(action, user_id, params, proxy_url, dry_run) do
     req = Req.new(base_url: pool_url(), receive_timeout: 90_000) |> Req.merge(req_options())
 
-    body = %{action: action, user_id: user_id, params: params, proxy_url: proxy_url, dry_run: dry_run}
+    body = %{
+      action: action,
+      user_id: user_id,
+      params: params,
+      proxy_url: proxy_url,
+      dry_run: dry_run
+    }
 
     case Req.post(req, url: "/execute", json: body) do
       {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
