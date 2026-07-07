@@ -34,6 +34,24 @@ defmodule Nerve.Scheduler.ActionCapTest do
     assert Enum.count(results, &(&1 == {:error, :weekly_cap})) == 5
   end
 
+  test "quota_snapshot exposes daily and weekly budget state" do
+    tenant = tenant_fixture()
+
+    assert :ok = Scheduler.reserve(tenant.id, :follow)
+    assert :ok = Scheduler.reserve(tenant.id, :connection_request)
+
+    snapshot = Scheduler.quota_snapshot(tenant.id)
+
+    assert snapshot.daily_cap == 30
+    assert snapshot.daily_used == 2
+    assert snapshot.daily_remaining == 28
+    assert snapshot.weekly_connection_cap == 20
+    assert snapshot.weekly_connection_used == 1
+    assert snapshot.weekly_connection_remaining == 19
+    assert snapshot.day
+    assert snapshot.week_start
+  end
+
   test "warm-up ramp caps a brand-new account well below 30" do
     # warmup started today → week-1 ramp = 5 actions/day.
     tenant = tenant_fixture(%{warmup_started_on: Date.utc_today()})

@@ -59,6 +59,46 @@ defmodule NerveWeb.ProspectLiveTest do
     assert html =~ "eligible"
   end
 
+  test "shows why a discovered prospect entered the workspace", %{conn: conn, tenant: tenant} do
+    {:ok, prospect} =
+      Prospects.import_suspect(tenant, %{
+        full_name: "Casey Signal",
+        linkedin_url: "https://www.linkedin.com/in/casey-signal",
+        company_name: "Signal Labs",
+        title: "Head of Growth",
+        fit_features: %{
+          "role_match" => 1,
+          "company_size_in_band" => 1,
+          "industry_match" => 1,
+          "geo_lang_match" => 1,
+          "seniority" => "director",
+          "activity_level" => 1,
+          "intent_signals" => 0.7,
+          "source" => "linkedin_signal",
+          "signal_type" => "commented",
+          "source_band" => "post",
+          "discovery_reason" => "commented_on_seed_post"
+        },
+        source_payload: %{
+          "source" => "linkedin_signal",
+          "signal_type" => "commented",
+          "source_band" => "post",
+          "discovery_reason" => "commented_on_seed_post"
+        }
+      })
+
+    stub_fit(84, "priority", %{})
+    {:ok, scored} = Scoring.score_fit(tenant, prospect)
+
+    {:ok, _view, html} = live(conn, ~p"/prospects/#{scored.id}")
+
+    assert html =~ "Discovery source"
+    assert html =~ "Linkedin signal"
+    assert html =~ "Commented"
+    assert html =~ "Post"
+    assert html =~ "Commented on seed post"
+  end
+
   test "shows the workflow audit trail", %{
     conn: conn,
     tenant: tenant,

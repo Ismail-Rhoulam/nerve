@@ -20,6 +20,9 @@ defmodule Nerve.Scheduler do
   @doc "Remaining daily action budget for a tenant."
   defdelegate daily_remaining(tenant_id), to: ActionCap
 
+  @doc "Operator-facing quota snapshot for daily and weekly LinkedIn action limits."
+  defdelegate quota_snapshot(tenant_id), to: ActionCap
+
   @doc "Business-hours window status for a tenant (or timezone)."
   defdelegate window_status(tenant_or_tz), to: Window, as: :status
 

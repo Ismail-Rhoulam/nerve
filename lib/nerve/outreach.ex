@@ -174,7 +174,7 @@ defmodule Nerve.Outreach do
         tenant: tenant,
         prospect_ref: prospect.prospect_ref,
         event_type: event_type,
-        payload: %{},
+        payload: %{"direction" => "outbound"},
         variant_id: draft.variant_id
       })
 

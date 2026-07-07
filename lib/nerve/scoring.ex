@@ -123,7 +123,10 @@ defmodule Nerve.Scoring do
       "geo_lang_match" => contribution_band(contributions["geo_lang_match"]),
       "seniority_band" => to_string(features["seniority"] || "unknown"),
       "activity_level" => contribution_band(contributions["activity_level"]),
-      "intent_signal_level" => contribution_band(contributions["intent_signals"])
+      "intent_signal_level" => contribution_band(contributions["intent_signals"]),
+      "signal_type" => label(features["signal_type"]),
+      "source_band" => label(features["source_band"]),
+      "discovery_reason" => label(features["discovery_reason"])
     }
   end
 
@@ -152,4 +155,18 @@ defmodule Nerve.Scoring do
   defp score_band(score) when is_integer(score) and score < 80, do: "60-79"
   defp score_band(score) when is_integer(score), do: "80-100"
   defp score_band(_), do: "unknown"
+
+  defp label(nil), do: "unknown"
+
+  defp label(value) do
+    value
+    |> to_string()
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "_")
+    |> String.trim("_")
+    |> case do
+      "" -> "unknown"
+      label -> label
+    end
+  end
 end

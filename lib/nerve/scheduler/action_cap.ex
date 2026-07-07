@@ -38,6 +38,12 @@ defmodule Nerve.Scheduler.ActionCap do
     tenant_id |> ensure_started() |> GenServer.call(:daily_remaining)
   end
 
+  @doc "Current quota snapshot for operator UI surfaces."
+  @spec quota_snapshot(Ecto.UUID.t()) :: map()
+  def quota_snapshot(tenant_id) do
+    tenant_id |> ensure_started() |> GenServer.call(:quota_snapshot)
+  end
+
   def child_spec(tenant_id) do
     %{
       id: {__MODULE__, tenant_id},
@@ -104,6 +110,26 @@ defmodule Nerve.Scheduler.ActionCap do
     state = roll(state)
     %{tenant: tenant, counters: c} = state
     {:reply, max(0, daily_cap(tenant, c.day) - c.daily_count), state}
+  end
+
+  def handle_call(:quota_snapshot, _from, state) do
+    state = state |> refresh_warmup() |> roll()
+    %{tenant: tenant, counters: c} = state
+    daily_cap = daily_cap(tenant, c.day)
+
+    snapshot = %{
+      day: c.day,
+      daily_cap: daily_cap,
+      daily_used: c.daily_count,
+      daily_remaining: max(0, daily_cap - c.daily_count),
+      week_start: c.week_start,
+      weekly_connection_cap: @weekly_conn_cap,
+      weekly_connection_used: c.weekly_conn_count,
+      weekly_connection_remaining: max(0, @weekly_conn_cap - c.weekly_conn_count),
+      warmup_started_on: tenant.warmup_started_on
+    }
+
+    {:reply, snapshot, state}
   end
 
   # --- Internals -------------------------------------------------------------

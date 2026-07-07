@@ -71,7 +71,14 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
     "suspect_imported": {
         "numeric": {"employee_count", "revenue"},
         "categorical": set(_BASE_CATEGORICAL)
-        | {"industry_band", "seniority_band", "geo_band", "source_band"},
+        | {
+            "industry_band",
+            "seniority_band",
+            "geo_band",
+            "source_band",
+            "signal_type",
+            "discovery_reason",
+        },
         "text": set(),
     },
     "fit_scored": {
@@ -87,6 +94,9 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
             "geo_lang_match",
             "activity_level",
             "intent_signal_level",
+            "signal_type",
+            "source_band",
+            "discovery_reason",
         },
         "text": set(),
     },

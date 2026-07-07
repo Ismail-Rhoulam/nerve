@@ -81,7 +81,7 @@ defmodule Nerve.Discovery do
     |> Enum.flat_map(fn {method, params} ->
       case Client.discover(method, session, proxy, params, per_source, dry_run) do
         {:ok, %{"candidates" => cands}} ->
-          cands
+          Enum.map(cands, &Map.put_new(&1, "source_method", method))
 
         {:error, reason} ->
           Logger.warning("discovery #{method} failed: #{inspect(reason)}")
@@ -122,6 +122,8 @@ defmodule Nerve.Discovery do
   end
 
   defp do_import_candidate(tenant, %ICP{} = icp, candidate) do
+    discovery = discovery_context(candidate)
+
     profile = %{
       "full_name" => candidate["full_name"],
       "title" => candidate["title"],
@@ -135,13 +137,15 @@ defmodule Nerve.Discovery do
         {:ok, ff} -> Map.merge(ff, signal_features(candidate["signal"]))
         {:error, _} -> signal_features(candidate["signal"])
       end
+      |> Map.merge(discovery)
 
     attrs = %{
       full_name: candidate["full_name"],
       linkedin_url: candidate["linkedin_url"],
       company_name: candidate["company"],
       title: candidate["title"],
-      fit_features: fit_features
+      fit_features: fit_features,
+      source_payload: discovery
     }
 
     case Prospects.import_suspect(tenant, attrs) do
@@ -159,6 +163,37 @@ defmodule Nerve.Discovery do
     do: %{"activity_level" => 1, "intent_signals" => 0.7}
 
   defp signal_features(_), do: %{"activity_level" => 1, "intent_signals" => 0.3}
+
+  defp discovery_context(candidate) do
+    signal = candidate["signal"] || %{}
+    source_method = candidate["source_method"]
+    signal_type = signal_type(signal["type"], source_method)
+    source_band = source_band(source_method)
+
+    %{
+      "source" => "linkedin_signal",
+      "signal_type" => signal_type,
+      "source_band" => source_band,
+      "discovery_reason" => discovery_reason(signal_type, source_band)
+    }
+  end
+
+  defp signal_type(type, _method) when type in ["commented", "reacted", "posted"], do: type
+  defp signal_type(_type, "account_activity"), do: "account_activity"
+  defp signal_type(_type, "people_search"), do: "topic_search"
+  defp signal_type(_type, _method), do: "unknown"
+
+  defp source_band("post_engagers"), do: "post"
+  defp source_band("account_activity"), do: "account"
+  defp source_band("people_search"), do: "topic"
+  defp source_band(_method), do: "unknown"
+
+  defp discovery_reason("commented", "post"), do: "commented_on_seed_post"
+  defp discovery_reason("reacted", "post"), do: "reacted_to_seed_post"
+  defp discovery_reason("posted", "account"), do: "posted_from_seed_account"
+  defp discovery_reason("account_activity", "account"), do: "active_on_seed_account"
+  defp discovery_reason("topic_search", "topic"), do: "matched_topic_search"
+  defp discovery_reason(_signal_type, _source_band), do: "matched_linkedin_signal"
 
   defp remaining_budget(tenant, %ICP{daily_source_cap: cap}) do
     used = Events.count_since(tenant, "suspect_imported", start_of_today())

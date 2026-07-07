@@ -10,11 +10,11 @@ defmodule NerveWeb.ProspectsLive do
   end
 
   defp load(socket) do
-    prospects = Prospects.list(socket.assigns.current_tenant)
+    entries = Prospects.priority_queue(socket.assigns.current_tenant)
 
     socket
-    |> assign(prospect_stats: prospect_stats(prospects))
-    |> stream(:prospects, prospects, reset: true)
+    |> assign(prospect_stats: prospect_stats(entries))
+    |> assign(prospect_entries: entries)
   end
 
   @impl true
@@ -28,16 +28,28 @@ defmodule NerveWeb.ProspectsLive do
     <section class="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <.stat label="Total prospects" value={@prospect_stats.total} icon="hero-users" />
       <.stat label="Priority Fit" value={@prospect_stats.priority} icon="hero-bolt" tone="emerald" />
-      <.stat label="Connected" value={@prospect_stats.connected} icon="hero-link" tone="blue" />
-      <.stat label="Ready warmth" value={@prospect_stats.warm} icon="hero-fire" tone="amber" />
+      <.stat
+        label="Ready outreach"
+        value={@prospect_stats.ready}
+        icon="hero-check-circle"
+        tone="emerald"
+      />
+      <.stat
+        label="Needs connection"
+        value={@prospect_stats.needs_connection}
+        icon="hero-link"
+        tone="blue"
+      />
     </section>
 
     <.table
       id="prospects"
-      rows={@streams.prospects}
-      row_click={fn {_id, p} -> JS.navigate(~p"/prospects/#{p.id}") end}
+      rows={@prospect_entries}
+      row_id={fn entry -> "prospect-#{entry.prospect.id}" end}
+      row_click={fn entry -> JS.navigate(~p"/prospects/#{entry.prospect.id}") end}
     >
-      <:col :let={{_id, p}} label="Prospect">
+      <:col :let={entry} label="Prospect">
+        <% p = entry.prospect %>
         <div class="min-w-48">
           <div class="font-semibold text-zinc-950">{p.full_name || "-"}</div>
 
@@ -45,17 +57,26 @@ defmodule NerveWeb.ProspectsLive do
         </div>
       </:col>
 
-      <:col :let={{_id, p}} label="Company">
+      <:col :let={entry} label="Company">
+        <% p = entry.prospect %>
         <span class="font-medium text-zinc-800">{p.company_name || "-"}</span>
       </:col>
 
-      <:col :let={{_id, p}} label="Fit">
+      <:col :let={entry} label="Priority">
+        <.pill tone={category_tone(entry.category)}>
+          {category_label(entry.category)}
+        </.pill>
+      </:col>
+
+      <:col :let={entry} label="Fit">
+        <% p = entry.prospect %>
         <.pill tone={fit_tone(p.fit_band)}>
           {p.fit_score || "-"} {p.fit_band && "(#{p.fit_band})"}
         </.pill>
       </:col>
 
-      <:col :let={{_id, p}} label="Warmth">
+      <:col :let={entry} label="Warmth">
+        <% p = entry.prospect %>
         <div class="flex min-w-28 items-center gap-2">
           <div class="h-2 w-16 overflow-hidden rounded-full bg-zinc-100">
             <div class="h-full rounded-full bg-amber-500" style={"width: #{p.warmth_score || 0}%"} />
@@ -64,13 +85,23 @@ defmodule NerveWeb.ProspectsLive do
         </div>
       </:col>
 
-      <:col :let={{_id, p}} label="Connected">
+      <:col :let={entry} label="Next action">
+        <span class="font-medium text-zinc-900">{entry.next_action}</span>
+      </:col>
+
+      <:col :let={entry} label="Why">
+        <span class="text-zinc-600">{entry.reason}</span>
+      </:col>
+
+      <:col :let={entry} label="Connected">
+        <% p = entry.prospect %>
         <.pill tone={if p.connected, do: "emerald", else: "zinc"}>
           {if p.connected, do: "yes", else: "no"}
         </.pill>
       </:col>
 
-      <:col :let={{_id, p}} label="Status">
+      <:col :let={entry} label="Status">
+        <% p = entry.prospect %>
         <.pill tone={status_tone(p.status)}>{p.status}</.pill>
       </:col>
     </.table>
@@ -114,14 +145,27 @@ defmodule NerveWeb.ProspectsLive do
     """
   end
 
-  defp prospect_stats(prospects) do
+  defp prospect_stats(entries) do
+    prospects = Enum.map(entries, & &1.prospect)
+
     %{
       total: length(prospects),
       priority: Enum.count(prospects, &(&1.fit_band == "priority")),
-      connected: Enum.count(prospects, & &1.connected),
-      warm: Enum.count(prospects, &((&1.warmth_score || 0) >= 40))
+      ready: Enum.count(entries, &(&1.category == :ready_for_outreach)),
+      needs_connection: Enum.count(entries, &(&1.category == :needs_connection))
     }
   end
+
+  defp category_label(:ready_for_outreach), do: "Ready for outreach"
+  defp category_label(:needs_connection), do: "Needs connection"
+  defp category_label(:warming_up), do: "Warming up"
+  defp category_label(:low_fit), do: "Low Fit"
+  defp category_label(:paused_or_done), do: "Paused or done"
+
+  defp category_tone(:ready_for_outreach), do: "emerald"
+  defp category_tone(:needs_connection), do: "blue"
+  defp category_tone(:warming_up), do: "amber"
+  defp category_tone(_), do: "zinc"
 
   defp fit_tone("priority"), do: "emerald"
   defp fit_tone("discard"), do: "zinc"

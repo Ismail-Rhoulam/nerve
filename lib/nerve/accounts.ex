@@ -22,6 +22,16 @@ defmodule Nerve.Accounts do
     end)
   end
 
+  @doc "Lists operators in a tenant workspace, grouped by role then email."
+  @spec list_users(Tenant.t()) :: [User.t()]
+  def list_users(%Tenant{} = tenant) do
+    Tenancy.with_tenant(tenant, fn ->
+      import Ecto.Query
+
+      Repo.all(from u in User, order_by: [asc: u.role, asc: u.email])
+    end)
+  end
+
   @doc """
   Authenticates by workspace + email + password. Resolves the tenant by slug, then
   looks the user up inside that tenant's RLS context and verifies the password

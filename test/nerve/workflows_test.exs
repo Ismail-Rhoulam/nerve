@@ -38,6 +38,12 @@ defmodule Nerve.WorkflowsTest do
     |> Enum.find(&(&1.event_type == event_type))
   end
 
+  defp workflow_jobs(prospect_id) do
+    [worker: Nerve.Workflows.ActionWorker, args: %{prospect_id: prospect_id}]
+    |> Oban.Job.query()
+    |> Repo.all()
+  end
+
   test "advances strictly follow → like → connect → wait_warmth", %{tenant: t, prospect: p} do
     {:ok, state} = Workflows.ensure_state(t, p)
     assert state.stage == "follow"
@@ -119,6 +125,39 @@ defmodule Nerve.WorkflowsTest do
     assert resumed_event.payload["pause_reason"] == "operator_pause"
   end
 
+  test "resume replaces a stale future workflow tick with an immediate job", %{
+    tenant: t,
+    prospect: p
+  } do
+    {:ok, _state} = Workflows.ensure_state(t, p)
+    {:ok, future_job} = Workflows.enqueue_next(t.id, p.id, 4 * 86_400)
+
+    assert {:ok, paused} = Workflows.pause_from_queue(t, p)
+    assert paused.paused
+
+    assert {:ok, resumed} = Workflows.resume_from_queue(t, p)
+    refute resumed.paused
+
+    [job] = workflow_jobs(p.id)
+    refute job.id == future_job.id
+    assert abs(DateTime.diff(job.scheduled_at, DateTime.utc_now(), :second)) <= 2
+  end
+
+  test "resume rolls back workflow state when audit fails", %{tenant: t, prospect: p} do
+    {:ok, _state} = Workflows.ensure_state(t, p)
+    {:ok, paused} = Workflows.pause_from_queue(t, p)
+    assert paused.paused
+
+    stub_pii_gate_reject("blocked")
+
+    assert {:error, {:pii_gate_reject, _reason}} = Workflows.resume_from_queue(t, p)
+
+    state = Workflows.get_state(t, p.id)
+    assert state.paused
+    assert state.paused_reason == "operator_pause"
+    assert workflow_jobs(p.id) == []
+  end
+
   test "freezing from the queue stops the workflow and freezes the prospect", %{
     tenant: t,
     prospect: p
@@ -167,6 +206,12 @@ defmodule Nerve.WorkflowsTest do
     refute Workflows.workflow_summary(t, p.id).can_resume
     assert {:error, :approval_required} = Workflows.resume_from_queue(t, p)
 
+    assert paused_event = workflow_event(p, "workflow_paused")
+    assert paused_event.payload["source"] == "workflow_engine"
+    assert paused_event.payload["stage"] == "outreach"
+    assert paused_event.payload["workflow_status"] == "paused"
+    assert paused_event.payload["pause_reason"] == "awaiting_message_approval"
+
     # Approving the message draft is the only thing that resumes the workflow.
     draft = Outreach.get_draft!(t, state.pending_draft_id)
     {:ok, approved} = Outreach.approve_draft(t, draft.id, %{"body" => draft.body}, u.id)
@@ -175,6 +220,38 @@ defmodule Nerve.WorkflowsTest do
     resumed = Workflows.get_state(t, p.id)
     refute resumed.paused
     assert resumed.stage == "outreach_send"
+
+    assert resumed_event = workflow_event(p, "workflow_resumed")
+    assert resumed_event.payload["source"] == "approval_queue"
+    assert resumed_event.payload["stage"] == "outreach_send"
+    assert resumed_event.payload["workflow_status"] == "running"
+    assert resumed_event.payload["pause_reason"] == "awaiting_message_approval"
+  end
+
+  test "a paused workflow tick is ignored and does not create duplicate message drafts", %{
+    tenant: t,
+    prospect: p
+  } do
+    {:ok, p} =
+      Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 55})
+
+    {:ok, _} = Prospects.update_lifecycle(t, p, %{connected: true})
+    {:ok, _} = Workflows.ensure_state(t, p)
+
+    step(t, p.id)
+    step(t, p.id)
+    step(t, p.id)
+    step(t, p.id)
+    step(t, p.id)
+
+    paused = Workflows.get_state(t, p.id)
+    assert paused.paused
+    assert length(Outreach.list_pending(t)) == 1
+
+    assert {:cancel, "workflow paused"} =
+             Workflows.run_step(t, Prospects.get!(t, p.id), paused)
+
+    assert length(Outreach.list_pending(t)) == 1
   end
 
   test "an approved message draft is dispatched, logged, and completes the workflow", %{
@@ -230,5 +307,8 @@ defmodule Nerve.WorkflowsTest do
     dispatched = Outreach.get_draft!(t, draft.id)
     assert dispatched.status == "dispatched"
     assert Events.count_since(t, "message_sent", ~U[2000-01-01 00:00:00Z]) == 1
+
+    assert sent_event = workflow_event(p, "message_sent")
+    assert sent_event.payload["direction"] == "outbound"
   end
 end

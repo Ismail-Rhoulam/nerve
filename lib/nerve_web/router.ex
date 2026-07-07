@@ -43,6 +43,8 @@ defmodule NerveWeb.Router do
       live "/approvals/:id", ApprovalDraftLive, :show
       live "/prospects", ProspectsLive, :index
       live "/prospects/:id", ProspectLive, :show
+      live "/team", TeamLive, :index
+      live "/integrations", IntegrationsLive, :index
     end
   end
 

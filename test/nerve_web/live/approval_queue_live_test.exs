@@ -105,6 +105,29 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
     assert resumed.stage == "outreach_send"
   end
 
+  test "approve decrements the pending count exactly once for the acting approver", %{
+    conn: conn,
+    tenant: tenant,
+    prospect: prospect
+  } do
+    {:ok, first} = Outreach.create_draft(tenant, prospect, "message", "First draft")
+    {:ok, _second} = Outreach.create_draft(tenant, prospect, "message", "Second draft")
+
+    {:ok, view, html} = live(conn, ~p"/approvals")
+
+    assert html =~ "2 pending"
+
+    view
+    |> form("#approve-#{first.id}", %{"body" => "Approved first draft"})
+    |> render_submit()
+
+    html = render(view)
+
+    assert html =~ "1 pending"
+    refute html =~ "First draft"
+    assert html =~ "Second draft"
+  end
+
   test "detail page can approve a draft", %{
     conn: conn,
     tenant: tenant,
@@ -117,6 +140,9 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
 
     assert html =~ "Jane Review"
     assert html =~ "Detailed draft"
+    assert html =~ "Review signals"
+    assert html =~ "Words"
+    assert html =~ "Question"
 
     view
     |> form("#approve-#{draft.id}", %{"body" => "Detailed approval"})
@@ -126,6 +152,27 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
     assert approved.status == "approved"
     assert approved.body == "Detailed approval"
     assert approved.approved_by == user.id
+  end
+
+  test "detail editor updates review signals while the draft is edited", %{
+    conn: conn,
+    tenant: tenant,
+    prospect: prospect
+  } do
+    {:ok, draft} = Outreach.create_draft(tenant, prospect, "message", "Short draft")
+
+    {:ok, view, html} = live(conn, ~p"/approvals/#{draft.id}")
+
+    assert html =~ "Missing"
+
+    html =
+      view
+      |> form("#approve-#{draft.id}", %{"body" => "Hi Jane, can we compare growth signals?"})
+      |> render_change()
+
+    assert html =~ "Present"
+    assert html =~ "Ready"
+    assert html =~ "7"
   end
 
   defp stub_browser_ok do

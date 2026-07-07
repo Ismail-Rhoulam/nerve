@@ -126,6 +126,20 @@ defmodule NerveWeb.ProspectLive do
           </div>
         </section>
 
+        <section :if={@score_summary.discovery} class="nerve-panel p-4 text-sm">
+          <h3 class="mb-3 text-sm font-semibold text-zinc-900">Discovery source</h3>
+
+          <div class="space-y-2">
+            <.fact label="Source" value={humanize(@score_summary.discovery["source"])} />
+            <.fact label="Signal" value={humanize(@score_summary.discovery["signal_type"])} />
+            <.fact label="Where" value={humanize(@score_summary.discovery["source_band"])} />
+            <.fact
+              label="Reason"
+              value={humanize(@score_summary.discovery["discovery_reason"])}
+            />
+          </div>
+        </section>
+
         <section :if={@score_summary.fit} class="nerve-panel p-4 text-sm">
           <h3 class="mb-3 text-sm font-semibold text-zinc-900">Fit explanation</h3>
 
@@ -244,6 +258,7 @@ defmodule NerveWeb.ProspectLive do
 
   defp score_summary(history) do
     %{
+      discovery: latest_payload(history, "suspect_imported"),
       fit: latest_payload(history, "fit_scored"),
       warmth: latest_payload(history, "warmth_threshold_crossed")
     }

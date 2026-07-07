@@ -29,6 +29,7 @@ defmodule Nerve.Prospects do
   def import_suspect(%Tenant{} = tenant, attrs) do
     linkedin_url = attrs[:linkedin_url] || attrs["linkedin_url"]
     ref = Tenancy.prospect_ref(tenant, to_string(linkedin_url))
+    source_payload = import_source_payload(attrs)
 
     result =
       Tenancy.with_tenant(tenant, fn ->
@@ -50,7 +51,7 @@ defmodule Nerve.Prospects do
         tenant: tenant,
         prospect_ref: prospect.prospect_ref,
         event_type: "suspect_imported",
-        payload: %{"source" => "import"}
+        payload: source_payload
       })
 
       {:ok, prospect}
@@ -111,6 +112,18 @@ defmodule Nerve.Prospects do
     end)
   end
 
+  @doc "Prospects ready for CRM handoff, scoped to the tenant workspace."
+  @spec crm_handoff_queue(Tenant.t()) :: [Prospect.t()]
+  def crm_handoff_queue(%Tenant{} = tenant) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.all(
+        from p in Prospect,
+          where: p.status == "sql",
+          order_by: [desc: p.last_event_at, desc: p.fit_score, desc: p.warmth_score]
+      )
+    end)
+  end
+
   @doc """
   Returns prospects as operator-ready priority entries.
 
@@ -148,6 +161,38 @@ defmodule Nerve.Prospects do
 
   defp maybe_filter_status(query, nil), do: query
   defp maybe_filter_status(query, status), do: where(query, [p], p.status == ^status)
+
+  @source_payload_keys ~w(source signal_type source_band discovery_reason)
+
+  defp import_source_payload(attrs) do
+    attrs
+    |> fetch_payload()
+    |> Map.new(fn {k, v} -> {to_string(k), normalize_label(v)} end)
+    |> Map.take(@source_payload_keys)
+    |> Map.put_new("source", "import")
+  end
+
+  defp fetch_payload(attrs) do
+    cond do
+      is_map(attrs[:source_payload]) -> attrs[:source_payload]
+      is_map(attrs["source_payload"]) -> attrs["source_payload"]
+      true -> %{"source" => attrs[:source] || attrs["source"] || "import"}
+    end
+  end
+
+  defp normalize_label(nil), do: "unknown"
+
+  defp normalize_label(value) do
+    value
+    |> to_string()
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "_")
+    |> String.trim("_")
+    |> case do
+      "" -> "unknown"
+      label -> label
+    end
+  end
 
   defp stringify_keys(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 

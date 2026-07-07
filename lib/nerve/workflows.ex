@@ -26,6 +26,8 @@ defmodule Nerve.Workflows do
     ],
     exports: [Supervisor, ActionWorker]
 
+  import Ecto.Query
+
   alias Nerve.{Repo, Tenancy, Prospects, Scoring, Outreach, Events, BrowserOps, Scheduler, Pilot}
   alias Nerve.Tenancy.Tenant
   alias Nerve.Prospects.Prospect
@@ -35,6 +37,7 @@ defmodule Nerve.Workflows do
   @cadence_max_days 5
   @warmth_recheck_seconds 6 * 3600
   @terminal_stages ~w(done sql frozen)
+  @replaceable_job_states ~w(scheduled available retryable suspended)
 
   # --- Lifecycle -------------------------------------------------------------
 
@@ -151,16 +154,17 @@ defmodule Nerve.Workflows do
         {:ok, state}
 
       %State{} = state ->
-        updated = update_state(tenant, state, %{paused: true, paused_reason: "operator_pause"})
+        workflow_transaction(tenant, fn ->
+          updated = update_state!(state, %{paused: true, paused_reason: "operator_pause"})
 
-        with {:ok, _event} <-
-               append_workflow_event(tenant, prospect, updated, "workflow_paused", %{
-                 "source" => "operator_queue",
-                 "workflow_status" => "paused",
-                 "pause_reason" => "operator_pause"
-               }) do
-          {:ok, updated}
-        end
+          append_workflow_event!(tenant, prospect, updated, "workflow_paused", %{
+            "source" => "operator_queue",
+            "workflow_status" => "paused",
+            "pause_reason" => "operator_pause"
+          })
+
+          updated
+        end)
     end
   end
 
@@ -190,22 +194,23 @@ defmodule Nerve.Workflows do
       %State{} = state ->
         pause_reason = state.paused_reason || "operator_pause"
 
-        updated =
-          update_state(tenant, state, %{
-            paused: false,
-            paused_reason: nil,
-            next_action_at: DateTime.utc_now()
+        workflow_transaction(tenant, fn ->
+          updated =
+            update_state!(state, %{
+              paused: false,
+              paused_reason: nil,
+              next_action_at: DateTime.utc_now()
+            })
+
+          append_workflow_event!(tenant, prospect, updated, "workflow_resumed", %{
+            "source" => "operator_queue",
+            "workflow_status" => "running",
+            "pause_reason" => pause_reason
           })
 
-        with {:ok, _event} <-
-               append_workflow_event(tenant, prospect, updated, "workflow_resumed", %{
-                 "source" => "operator_queue",
-                 "workflow_status" => "running",
-                 "pause_reason" => pause_reason
-               }),
-             {:ok, _job} <- enqueue_next(tenant.id, prospect.id, 0) do
-          {:ok, updated}
-        end
+          replace_next!(tenant.id, prospect.id, 0)
+          updated
+        end)
     end
   end
 
@@ -221,24 +226,25 @@ defmodule Nerve.Workflows do
         {:error, :workflow_terminal}
 
       %State{} = state ->
-        {:ok, _prospect} = Prospects.update_lifecycle(tenant, prospect, %{status: "frozen"})
+        workflow_transaction(tenant, fn ->
+          update_prospect_lifecycle!(prospect, %{status: "frozen"})
 
-        updated =
-          update_state(tenant, state, %{
-            stage: "frozen",
-            paused: true,
-            paused_reason: "operator_freeze",
-            next_action_at: nil
+          updated =
+            update_state!(state, %{
+              stage: "frozen",
+              paused: true,
+              paused_reason: "operator_freeze",
+              next_action_at: nil
+            })
+
+          append_workflow_event!(tenant, prospect, updated, "workflow_frozen", %{
+            "source" => "operator_queue",
+            "workflow_status" => "frozen",
+            "pause_reason" => "operator_freeze"
           })
 
-        with {:ok, _event} <-
-               append_workflow_event(tenant, prospect, updated, "workflow_frozen", %{
-                 "source" => "operator_queue",
-                 "workflow_status" => "frozen",
-                 "pause_reason" => "operator_freeze"
-               }) do
-          {:ok, updated}
-        end
+          updated
+        end)
     end
   end
 
@@ -288,15 +294,18 @@ defmodule Nerve.Workflows do
     case get_state(tenant, prospect.id) do
       nil ->
         with {:ok, _pid} <- start_prospect(tenant, prospect),
-             state <- get_state(tenant, prospect.id),
-             state <- update_state(tenant, state, %{next_action_at: DateTime.utc_now()}),
-             {:ok, _event} <-
-               append_workflow_event(tenant, prospect, state, "workflow_started", %{
-                 "source" => "operator_queue",
-                 "workflow_status" => "running"
-               }),
-             {:ok, _job} <- enqueue_next(tenant.id, prospect.id, 0) do
-          {:ok, state}
+             %State{} = state <- get_state(tenant, prospect.id) do
+          workflow_transaction(tenant, fn ->
+            updated = update_state!(state, %{next_action_at: DateTime.utc_now()})
+
+            append_workflow_event!(tenant, prospect, updated, "workflow_started", %{
+              "source" => "operator_queue",
+              "workflow_status" => "running"
+            })
+
+            replace_next!(tenant.id, prospect.id, 0)
+            updated
+          end)
         end
 
       %State{paused: true} ->
@@ -366,6 +375,63 @@ defmodule Nerve.Workflows do
     end)
   end
 
+  defp workflow_transaction(%Tenant{} = tenant, fun) do
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+      fun.()
+    end)
+  end
+
+  defp update_state!(%State{} = state, attrs) do
+    case state |> State.changeset(attrs) |> Repo.update() do
+      {:ok, updated} -> updated
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp update_prospect_lifecycle!(%Prospect{} = prospect, attrs) do
+    case prospect |> Prospect.lifecycle_changeset(attrs) |> Repo.update() do
+      {:ok, updated} -> updated
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp append_workflow_event!(tenant, prospect, state, event_type, payload) do
+    case append_workflow_event(tenant, prospect, state, event_type, payload) do
+      {:ok, event} -> event
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp replace_next!(tenant_id, prospect_id, delay_seconds) do
+    delete_pending_workflow_jobs!(prospect_id)
+    enqueue_next!(tenant_id, prospect_id, delay_seconds)
+  end
+
+  defp delete_pending_workflow_jobs!(prospect_id) do
+    query =
+      Oban.Job.query(
+        worker: ActionWorker,
+        args: %{prospect_id: prospect_id},
+        state: @replaceable_job_states
+      )
+
+    try do
+      {:ok, _count} = Oban.delete_all_jobs(query)
+      :ok
+    rescue
+      exception -> Repo.rollback(exception)
+    end
+  end
+
+  defp enqueue_next!(tenant_id, prospect_id, delay_seconds) do
+    case enqueue_next(tenant_id, prospect_id, delay_seconds) do
+      {:ok, %{conflict?: false} = job} -> job
+      {:ok, %{conflict?: true}} -> Repo.rollback(:workflow_job_conflict)
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
   # --- The driver (called by the ActionWorker at execution time) ------------
 
   @doc """
@@ -376,6 +442,10 @@ defmodule Nerve.Workflows do
   """
   @spec run_step(Tenant.t(), Prospect.t(), State.t()) ::
           :ok | {:cancel, String.t()} | {:error, term()}
+  def run_step(_tenant, _prospect, %State{paused: true}) do
+    {:cancel, "workflow paused"}
+  end
+
   def run_step(%Tenant{} = tenant, %Prospect{} = prospect, %State{} = state) do
     case stage_plan(prospect, state) do
       {:action, action, next_stage} ->
@@ -390,15 +460,23 @@ defmodule Nerve.Workflows do
         :ok
 
       {:draft_and_pause, :message} ->
-        {:ok, draft} = Pilot.draft_message(tenant, prospect)
+        with {:ok, draft} <- Pilot.draft_message(tenant, prospect) do
+          updated =
+            update_state(tenant, state, %{
+              paused: true,
+              paused_reason: "awaiting_message_approval",
+              pending_draft_id: draft.id
+            })
 
-        update_state(tenant, state, %{
-          paused: true,
-          paused_reason: "awaiting_message_approval",
-          pending_draft_id: draft.id
-        })
-
-        :ok
+          with {:ok, _event} <-
+                 append_workflow_event(tenant, prospect, updated, "workflow_paused", %{
+                   "source" => "workflow_engine",
+                   "workflow_status" => "paused",
+                   "pause_reason" => "awaiting_message_approval"
+                 }) do
+            :ok
+          end
+        end
 
       :done ->
         update_state(tenant, state, %{stage: "done"})
@@ -414,9 +492,29 @@ defmodule Nerve.Workflows do
     state = get_state(tenant, prospect_id)
 
     if state && state.paused && state.pending_draft_id == draft.id && draft.status == "approved" do
-      update_state(tenant, state, %{paused: false, paused_reason: nil, stage: "outreach_send"})
-      enqueue_next(tenant.id, prospect_id, 0)
-      :ok
+      prospect = Prospects.get!(tenant, prospect_id)
+
+      case workflow_transaction(tenant, fn ->
+             updated =
+               update_state!(state, %{
+                 paused: false,
+                 paused_reason: nil,
+                 stage: "outreach_send",
+                 next_action_at: DateTime.utc_now()
+               })
+
+             append_workflow_event!(tenant, prospect, updated, "workflow_resumed", %{
+               "source" => "approval_queue",
+               "workflow_status" => "running",
+               "pause_reason" => "awaiting_message_approval"
+             })
+
+             replace_next!(tenant.id, prospect_id, 0)
+             :ok
+           end) do
+        {:ok, :ok} -> :ok
+        {:error, _reason} -> :ignore
+      end
     else
       :ignore
     end

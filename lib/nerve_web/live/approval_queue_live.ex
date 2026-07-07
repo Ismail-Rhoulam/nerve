@@ -49,9 +49,7 @@ defmodule NerveWeb.ApprovalQueueLive do
 
         {:noreply,
          socket
-         |> update(:pending_count, &max(&1 - 1, 0))
-         |> put_flash(:info, approval_flash(draft))
-         |> stream_delete(:drafts, %{id: draft.id})}
+         |> put_flash(:info, approval_flash(draft))}
 
       {:error, _changeset} ->
         {:noreply, put_flash(socket, :error, "Could not approve this draft.")}
@@ -62,12 +60,10 @@ defmodule NerveWeb.ApprovalQueueLive do
     %{current_tenant: tenant, current_user: user} = socket.assigns
 
     case Outreach.reject_draft(tenant, id, user.id) do
-      {:ok, draft} ->
+      {:ok, _draft} ->
         {:noreply,
          socket
-         |> update(:pending_count, &max(&1 - 1, 0))
-         |> put_flash(:info, "Draft rejected.")
-         |> stream_delete(:drafts, %{id: draft.id})}
+         |> put_flash(:info, "Draft rejected.")}
 
       {:error, _changeset} ->
         {:noreply, put_flash(socket, :error, "Could not reject this draft.")}

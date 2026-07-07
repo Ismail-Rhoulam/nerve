@@ -6,7 +6,7 @@ defmodule Nerve.DiscoveryTest do
   """
   use Nerve.DataCase, async: false
 
-  alias Nerve.{Discovery, Targeting, Prospects}
+  alias Nerve.{Discovery, Events, Targeting, Prospects}
 
   setup do
     stub_scoring_fit(80, "priority")
@@ -58,6 +58,25 @@ defmodule Nerve.DiscoveryTest do
     prospects = Prospects.list(t)
     assert length(prospects) == 2
     assert Enum.all?(prospects, &(&1.fit_score == 80))
+
+    prospect = Enum.find(prospects, &(&1.full_name == "Cand a"))
+    assert prospect.fit_features["source"] == "linkedin_signal"
+    assert prospect.fit_features["signal_type"] == "commented"
+    assert prospect.fit_features["source_band"] == "post"
+    assert prospect.fit_features["discovery_reason"] == "commented_on_seed_post"
+
+    history = Events.history(prospect.prospect_ref, limit: 10)
+    imported = Enum.find(history, &(&1.event_type == "suspect_imported"))
+    scored = Enum.find(history, &(&1.event_type == "fit_scored"))
+
+    assert imported.payload["source"] == "linkedin_signal"
+    assert imported.payload["signal_type"] == "commented"
+    assert imported.payload["source_band"] == "post"
+    assert imported.payload["discovery_reason"] == "commented_on_seed_post"
+
+    assert scored.payload["signal_type"] == "commented"
+    assert scored.payload["source_band"] == "post"
+    assert scored.payload["discovery_reason"] == "commented_on_seed_post"
   end
 
   test "dedups already-discovered prospects on a second run", %{tenant: t, icp: icp} do
