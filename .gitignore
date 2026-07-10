@@ -1,6 +1,6 @@
-# Ai Agents Helpers
-.docs/
+# AI agent helpers
 memory/
+.docs/.DS_Store
 
 .agents/
 
@@ -46,3 +46,4 @@ sidecar/.pytest_cache/
 /priv/sessions/
 *.key
 *.pem
+
