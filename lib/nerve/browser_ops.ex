@@ -115,6 +115,20 @@ defmodule Nerve.BrowserOps do
         LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
         {:error, {:outcome_unknown, attempt.id}}
 
+      {:error, {:http, _status, _body} = reason} ->
+        # An UNEXPECTED worker status (not 200/409/502/422) is ambiguous: the click
+        # may have landed. Fail closed — record outcome_unknown and pause the account
+        # rather than treat it as a safe failure that would be auto-retried into a
+        # possible duplicate mutation.
+        {:ok, _} =
+          ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
+            error_reason: inspect(reason),
+            external_evidence: %{"unexpected_worker_status" => true}
+          })
+
+        LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
+        {:error, {:outcome_unknown, attempt.id}}
+
       {:error, reason} ->
         {:ok, _} =
           ActionAttempts.resolve(tenant, attempt, "failed_safe", %{error_reason: inspect(reason)})

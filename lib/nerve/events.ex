@@ -21,7 +21,7 @@ defmodule Nerve.Events do
           required(:tenant) => Tenant.t() | String.t(),
           required(:event_type) => String.t(),
           optional(:prospect_ref) => String.t() | nil,
-          optional(:campaign_ref) => String.t() | nil,
+          optional(:campaign_id) => String.t() | nil,
           optional(:variant_id) => String.t() | nil,
           optional(:payload) => map(),
           optional(:fit_score) => integer() | nil,
@@ -49,7 +49,7 @@ defmodule Nerve.Events do
           tenant_ref: tenant_ref,
           prospect_ref: Map.get(attrs, :prospect_ref),
           event_type: event_type,
-          campaign_ref: Map.get(attrs, :campaign_ref),
+          campaign_ref: resolve_campaign_ref(Map.get(attrs, :campaign_id)),
           variant_id: Map.get(attrs, :variant_id),
           payload: payload,
           fit_score: Map.get(attrs, :fit_score),
@@ -75,6 +75,13 @@ defmodule Nerve.Events do
 
   defp resolve_tenant_ref(%Tenant{} = tenant), do: Nerve.Tenancy.tenant_ref(tenant)
   defp resolve_tenant_ref(tenant_id) when is_binary(tenant_id), do: Crypto.tenant_ref(tenant_id)
+
+  # campaign_id is a Plane A primary key — HMAC it so Plane B never carries a live
+  # Plane A id that could re-link an anonymized event back to its campaign/tenant.
+  defp resolve_campaign_ref(nil), do: nil
+
+  defp resolve_campaign_ref(campaign_id) when is_binary(campaign_id),
+    do: Crypto.campaign_ref(campaign_id)
 
   defp stringify_keys(map) do
     Map.new(map, fn {k, v} -> {to_string(k), v} end)

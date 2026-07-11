@@ -11,11 +11,23 @@ defmodule Nerve.Inbox do
       Nerve.Handoffs,
       Nerve.Events,
       Nerve.Scoring,
-      Nerve.BrowserOps
+      Nerve.BrowserOps,
+      Nerve.Workflows
     ],
     exports: [SyncWorker]
 
-  alias Nerve.{Tenancy, LinkedIn, Campaigns, Prospects, Conversations, Handoffs, Events, Scoring}
+  alias Nerve.{
+    Tenancy,
+    LinkedIn,
+    Campaigns,
+    Prospects,
+    Conversations,
+    Handoffs,
+    Events,
+    Scoring,
+    Workflows
+  }
+
   alias Nerve.BrowserOps.Client
   alias Nerve.Tenancy.Tenant
   alias Nerve.LinkedIn.LinkedInAccount
@@ -47,10 +59,16 @@ defmodule Nerve.Inbox do
              linkedin_account_id: account.id
            }),
          {:ok, %{message: stored}} <- record_inbound(tenant, conversation, message) do
+      # Core invariant (.docs/02): an inbound reply IMMEDIATELY cancels pending
+      # automation, regardless of whether it matches a handoff signal. Do this first,
+      # before the (possibly slow) LLM handoff classification, so no scheduled action
+      # fires in the gap.
+      Workflows.halt_for_reply(tenant, prospect.id)
+
       Events.append(%{
         tenant: tenant,
         prospect_ref: prospect.prospect_ref,
-        campaign_ref: campaign.id,
+        campaign_id: campaign.id,
         event_type: "message_replied",
         payload: %{"direction" => "inbound"},
         fit_score: prospect.fit_score,

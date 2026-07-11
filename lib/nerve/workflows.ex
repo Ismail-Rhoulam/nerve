@@ -96,6 +96,41 @@ defmodule Nerve.Workflows do
     end
   end
 
+  @doc """
+  Cancels pending automation the instant an inbound reply lands (core invariant:
+  a reply stops automation), independent of whether the reply matches a handoff
+  signal. Pauses the active automation-owned workflow and deletes its scheduled next
+  action. Ownership stays with automation so a matched handoff can still transfer it;
+  a human resumes explicitly.
+
+  Uses `update_all` with a `lock_version` bump (not a changeset) so it never raises
+  `StaleEntryError` on the concurrent-reply path AND fences any in-flight
+  `after_action` optimistic update, preventing a mid-flight step from re-scheduling
+  the next job after the reply. No-op for terminal, human-owned, missing, or
+  already-paused states.
+  """
+  def halt_for_reply(%Tenant{} = tenant, prospect_id) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.update_all(
+        from(s in State,
+          where:
+            s.prospect_id == ^prospect_id and s.owner_type == "automation" and
+              s.paused == false and s.stage not in ^@terminal_stages
+        ),
+        set: [
+          paused: true,
+          paused_reason: "inbound_reply",
+          next_action_at: nil,
+          updated_at: DateTime.utc_now()
+        ],
+        inc: [lock_version: 1]
+      )
+
+      delete_pending_jobs(prospect_id)
+      :ok
+    end)
+  end
+
   def stop_for_handoff!(%Tenant{} = _tenant, prospect_id) do
     state = Repo.one(from s in State, where: s.prospect_id == ^prospect_id, lock: "FOR UPDATE")
 

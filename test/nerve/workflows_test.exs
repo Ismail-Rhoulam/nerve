@@ -1,72 +1,94 @@
 defmodule Nerve.WorkflowsTest do
   @moduledoc """
   The OTP workflow engine (.docs/02, .docs/04 §3): strict sequence, never skip a cold
-  profile, pause at the message-approval gate, resume only on human approval.
+  profile, pause at the message-approval gate, resume only on human approval, and
+  cancel pending automation the instant an inbound reply lands.
   """
   use Nerve.DataCase, async: false
 
   alias Nerve.{Workflows, Prospects, Outreach}
+  alias Nerve.Workflows.ActionWorker
 
   setup do
     stub_browser_ok()
     tenant = tenant_fixture()
-    %{tenant: tenant, user: user_fixture(tenant), prospect: prospect_fixture(tenant)}
+
+    %{
+      tenant: tenant,
+      user: user_fixture(tenant),
+      campaign: active_campaign_fixture(tenant),
+      prospect: prospect_fixture(tenant)
+    }
   end
 
+  # The worker pool now answers with the outcome-tagged contract the new BrowserOps
+  # resolves on (succeeded / failed_safe / outcome_unknown), not the old {ok:true}.
   defp stub_browser_ok do
     Req.Test.stub(Nerve.BrowserOps, fn conn ->
       Req.Test.json(conn, %{
-        "ok" => true,
-        "session_health" => "ok",
-        "result" => %{},
-        "events" => []
+        "outcome" => "succeeded",
+        "external_evidence" => %{"verified" => true}
       })
     end)
   end
 
-  # Runs the current stage with fresh state + prospect, returns the new stage.
-  defp step(t, prospect_id) do
-    state = Workflows.get_state(t, prospect_id)
-    prospect = Prospects.get!(t, prospect_id)
-    :ok = Workflows.run_step(t, prospect, state)
-    Workflows.get_state(t, prospect_id).stage
+  # Fit-qualifies a prospect so the workflow is startable (startable/2 gates on Fit).
+  defp qualify_fit(tenant, prospect) do
+    {:ok, prospect} =
+      Prospects.apply_scores(tenant, prospect, %{fit_score: 80, fit_band: "priority"})
+
+    prospect
   end
 
-  test "advances strictly follow → like → connect → wait_warmth", %{tenant: t, prospect: p} do
-    {:ok, state} = Workflows.ensure_state(t, p)
+  # Runs the current stage with fresh state + prospect, returns the new stage.
+  defp step(tenant, prospect_id) do
+    state = Workflows.get_state(tenant, prospect_id)
+    prospect = Prospects.get!(tenant, prospect_id)
+    :ok = Workflows.run_step(tenant, prospect, state)
+    Workflows.get_state(tenant, prospect_id).stage
+  end
+
+  test "advances strictly follow → like → comment → connect → wait_warmth", %{
+    tenant: t,
+    campaign: c,
+    prospect: p
+  } do
+    p = qualify_fit(t, p)
+    {:ok, state} = Workflows.start_campaign_prospect(t, c, p)
     assert state.stage == "follow"
     assert step(t, p.id) == "like"
+    assert step(t, p.id) == "comment"
     assert step(t, p.id) == "connect"
     assert step(t, p.id) == "wait_warmth"
   end
 
-  test "never skips a cold profile ahead to outreach", %{tenant: t, prospect: p} do
-    {:ok, _} = Workflows.ensure_state(t, p)
-    step(t, p.id)
-    step(t, p.id)
-    assert step(t, p.id) == "wait_warmth"
-    # Cold (Fit/Warmth/connected all unmet) → stays parked at wait_warmth.
+  test "never skips a cold profile ahead to outreach", %{tenant: t, campaign: c, prospect: p} do
+    p = qualify_fit(t, p)
+    {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
+    Enum.each(1..4, fn _ -> step(t, p.id) end)
+    assert Workflows.get_state(t, p.id).stage == "wait_warmth"
+    # Cold on Warmth → parks at wait_warmth, never advances to outreach on Fit alone.
     assert step(t, p.id) == "wait_warmth"
   end
 
   test "an eligible prospect reaches outreach, pauses, and resumes only on approval", %{
     tenant: t,
     user: u,
+    campaign: c,
     prospect: p
   } do
     {:ok, p} =
       Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 55})
 
     {:ok, _} = Prospects.update_lifecycle(t, p, %{connected: true})
-    {:ok, _} = Workflows.ensure_state(t, p)
+    {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
 
-    step(t, p.id)
-    step(t, p.id)
-    assert step(t, p.id) == "wait_warmth"
-    # Eligible → advance to outreach.
-    assert step(t, p.id) == "outreach"
-    # Outreach stage drafts a message and PAUSES for human approval.
-    assert step(t, p.id) == "outreach"
+    Enum.each(1..4, fn _ -> step(t, p.id) end)
+    assert Workflows.get_state(t, p.id).stage == "wait_warmth"
+
+    # Eligible → drafts a message and PAUSES for human approval (no auto-send under
+    # the review_required policy).
+    :ok = Workflows.run_step(t, Prospects.get!(t, p.id), Workflows.get_state(t, p.id))
     state = Workflows.get_state(t, p.id)
     assert state.paused
     assert state.pending_draft_id
@@ -79,5 +101,25 @@ defmodule Nerve.WorkflowsTest do
     resumed = Workflows.get_state(t, p.id)
     refute resumed.paused
     assert resumed.stage == "outreach_send"
+  end
+
+  test "an inbound reply halts pending automation and cancels the scheduled action", %{
+    tenant: t,
+    campaign: c,
+    prospect: p
+  } do
+    p = qualify_fit(t, p)
+    {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
+
+    # Starting a prospect schedules exactly one future action job.
+    assert [_job] = all_enqueued(worker: ActionWorker)
+
+    :ok = Workflows.halt_for_reply(t, p.id)
+
+    state = Workflows.get_state(t, p.id)
+    assert state.paused
+    assert state.paused_reason == "inbound_reply"
+    # The core invariant: a reply cancels pending automation — no job remains.
+    assert all_enqueued(worker: ActionWorker) == []
   end
 end

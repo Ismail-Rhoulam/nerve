@@ -45,24 +45,18 @@ defmodule Nerve.Pilot do
           {:ok, %{prospect: Prospect.t(), eligible: boolean()}} | {:error, term()}
   def log_inbound(%Tenant{} = tenant, %Prospect{} = prospect, event_type, payload \\ %{})
       when event_type in @inbound_events do
-    {:ok, _event} =
-      Events.append(%{
-        tenant: tenant,
-        prospect_ref: prospect.prospect_ref,
-        event_type: event_type,
-        payload: Map.merge(%{"direction" => "inbound"}, stringify(payload)),
-        fit_score: prospect.fit_score,
-        warmth_score: prospect.warmth_score
-      })
-
-    {:ok, prospect} = apply_inbound_lifecycle(tenant, prospect, event_type)
-
-    case Scoring.score_warmth(tenant, prospect) do
-      {:ok, %{prospect: updated, eligible: eligible}} ->
-        {:ok, %{prospect: updated, eligible: eligible}}
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, _event} <-
+           Events.append(%{
+             tenant: tenant,
+             prospect_ref: prospect.prospect_ref,
+             event_type: event_type,
+             payload: Map.merge(%{"direction" => "inbound"}, stringify(payload)),
+             fit_score: prospect.fit_score,
+             warmth_score: prospect.warmth_score
+           }),
+         {:ok, prospect} <- apply_inbound_lifecycle(tenant, prospect, event_type),
+         {:ok, %{prospect: updated, eligible: eligible}} <- Scoring.score_warmth(tenant, prospect) do
+      {:ok, %{prospect: updated, eligible: eligible}}
     end
   end
 

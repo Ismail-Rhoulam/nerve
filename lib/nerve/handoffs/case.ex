@@ -3,7 +3,10 @@ defmodule Nerve.Handoffs.Case do
   import Ecto.Changeset
 
   @statuses ~w(open acknowledged resolved)
-  @resolutions ~w(resume freeze complete reassign)
+  # Only resolutions Conversations.resolve!/Workflows.resolve_handoff! actually
+  # implement. `reassign` is not wired end-to-end yet, so accepting it here would
+  # crash downstream — add it back only when the full path exists.
+  @resolutions ~w(resume freeze complete)
 
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id

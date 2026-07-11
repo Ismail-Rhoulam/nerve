@@ -5,6 +5,7 @@ defmodule Nerve.EventsTest do
   """
   use Nerve.DataCase, async: false
 
+  alias Nerve.Crypto
   alias Nerve.Events
   alias Nerve.Events.Event
   alias Nerve.Tenancy
@@ -28,6 +29,24 @@ defmodule Nerve.EventsTest do
     assert event.fit_score == 82
     assert event.warmth_score == 40
     refute event.tenant_ref == tenant.id, "raw tenant_id must never appear in Plane B"
+  end
+
+  test "campaign_id is HMAC'd into campaign_ref — never the raw Plane A id", %{tenant: tenant} do
+    campaign_id = Ecto.UUID.generate()
+
+    assert {:ok, event} =
+             Events.append(%{
+               tenant: tenant,
+               prospect_ref: "pref-1",
+               campaign_id: campaign_id,
+               event_type: "message_replied",
+               payload: %{"direction" => "inbound"}
+             })
+
+    assert event.campaign_ref == Crypto.campaign_ref(campaign_id)
+    refute event.campaign_ref == campaign_id, "raw Plane A campaign id must never reach Plane B"
+    # Domain-separated from tenant_ref even if ids were to collide.
+    refute event.campaign_ref == Crypto.tenant_ref(campaign_id)
   end
 
   test "append is fail-closed when the gate rejects", %{tenant: tenant} do

@@ -31,6 +31,17 @@ defmodule Nerve.Crypto do
     hmac(global_key(), tenant_id)
   end
 
+  @doc """
+  Global campaign reference: segments Plane B events by campaign WITHOUT writing the
+  live Plane A `campaigns.id` into the Learning Plane. Domain-separated (`campaign:`
+  prefix) so it can never collide with a `tenant_ref`. One-way — a Plane B reader
+  cannot join back to a specific Plane A campaign without the global key.
+  """
+  @spec campaign_ref(String.t()) :: String.t()
+  def campaign_ref(campaign_id) when is_binary(campaign_id) do
+    hmac(global_key(), "campaign:" <> campaign_id)
+  end
+
   @doc "Generates a fresh, high-entropy per-tenant secret for HMAC keying."
   @spec generate_tenant_secret() :: binary()
   def generate_tenant_secret do

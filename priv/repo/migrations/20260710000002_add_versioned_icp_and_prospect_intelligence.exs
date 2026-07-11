@@ -11,7 +11,15 @@ defmodule Nerve.Repo.Migrations.AddVersionedIcpAndProspectIntelligence do
       add :exclusions, :map, null: false, default: %{}
     end
 
+    # `icps` is FORCE RLS and this migration runs as nerve_owner (NOSUPERUSER
+    # NOBYPASSRLS), so the owner is itself subject to the tenant_isolation policy.
+    # No `app.current_tenant` GUC is set during a migration, so a data-carrying
+    # UPDATE would fail the policy the moment any icps row exists (the upgrade path).
+    # Lift FORCE for this owner-only backfill, then restore it — the final RLS
+    # posture is unchanged (RLS stays ENABLEd; nerve_app is never exempt).
+    execute "ALTER TABLE icps NO FORCE ROW LEVEL SECURITY"
     execute "UPDATE icps SET profile_id = id, active = (status = 'active') WHERE profile_id IS NULL"
+    execute "ALTER TABLE icps FORCE ROW LEVEL SECURITY"
     execute "ALTER TABLE icps ALTER COLUMN profile_id SET NOT NULL"
 
     create unique_index(:icps, [:tenant_id, :profile_id, :version])

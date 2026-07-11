@@ -1,7 +1,7 @@
 defmodule Nerve.Fixtures do
-  @moduledoc "Test fixtures for tenants, operators, and prospects."
+  @moduledoc "Test fixtures for tenants, operators, prospects, accounts, and campaigns."
 
-  alias Nerve.{Accounts, LinkedIn, Tenancy, Prospects}
+  alias Nerve.{Accounts, Campaigns, LinkedIn, Tenancy, Prospects, Targeting}
 
   def unique_slug, do: "ws-#{System.unique_integer([:positive])}"
 
@@ -43,6 +43,53 @@ defmodule Nerve.Fixtures do
       )
 
     account
+  end
+
+  def icp_fixture(tenant, attrs \\ %{}) do
+    {:ok, icp} =
+      Targeting.create_icp(
+        tenant,
+        Enum.into(attrs, %{
+          name: "ICP #{System.unique_integer([:positive])}",
+          signals: %{"topics" => ["growth"]}
+        })
+      )
+
+    icp
+  end
+
+  @doc """
+  A draft campaign bound to a fresh (active/healthy) LinkedIn account. Pass
+  `%{linkedin_account: account}` to bind an existing account, or any campaign attr
+  (e.g. `automation_policy: "automatic"`) to override the defaults.
+  """
+  def campaign_fixture(tenant, attrs \\ %{}) do
+    attrs = Enum.into(attrs, %{})
+    account = Map.get(attrs, :linkedin_account) || linkedin_account_fixture(tenant)
+
+    {:ok, campaign} =
+      Campaigns.create_campaign(
+        tenant,
+        attrs
+        |> Map.delete(:linkedin_account)
+        |> Enum.into(%{
+          linkedin_account_id: account.id,
+          name: "Campaign #{System.unique_integer([:positive])}",
+          offer: "A faster outbound workflow",
+          voice: "Direct and helpful",
+          cta: "Ask whether a short call is useful",
+          automation_policy: "review_required"
+        })
+      )
+
+    campaign
+  end
+
+  @doc "A campaign transitioned to `active` so it can drive prospect workflows."
+  def active_campaign_fixture(tenant, attrs \\ %{}) do
+    campaign = campaign_fixture(tenant, attrs)
+    {:ok, active} = Campaigns.update_campaign(tenant, campaign, %{status: "active"})
+    active
   end
 
   def prospect_fixture(tenant, attrs \\ %{}) do

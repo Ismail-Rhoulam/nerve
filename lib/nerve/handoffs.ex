@@ -84,7 +84,14 @@ defmodule Nerve.Handoffs do
             confidence: decision.confidence,
             assignee_user_id: signal.assignee_user_id
           })
-          |> Repo.insert!()
+          |> Repo.insert()
+          |> case do
+            {:ok, record} -> record
+            # The FOR UPDATE lock + owner check above already serialize this, so the
+            # one_open_handoff_per_conversation index is a backstop — surface it as a
+            # clean rollback, never a raise that aborts the whole inbox-sync batch.
+            {:error, changeset} -> Repo.rollback({:handoff_case_invalid, changeset})
+          end
 
         updated = Conversations.transfer_to_human!(locked, signal.assignee_user_id)
         Workflows.stop_for_handoff!(tenant, locked.prospect_id)
@@ -122,10 +129,10 @@ defmodule Nerve.Handoffs do
     Tenancy.with_tenant(tenant, fn ->
       case_record = Repo.get!(Case, case_id)
 
-      if case_record.assignee_user_id == user_id do
-        case_record |> Case.acknowledge_changeset() |> Repo.update()
-      else
-        {:error, :not_assignee}
+      cond do
+        case_record.assignee_user_id != user_id -> {:error, :not_assignee}
+        case_record.status != "open" -> {:error, :not_open}
+        true -> case_record |> Case.acknowledge_changeset() |> Repo.update()
       end
     end)
   end
@@ -133,9 +140,13 @@ defmodule Nerve.Handoffs do
   def resolve(%Tenant{} = tenant, case_id, user_id, resolution) do
     Repo.transaction(fn ->
       Repo.set_tenant!(tenant.id)
-      case_record = Repo.get!(Case, case_id)
+      case_record = Repo.get!(Case, case_id, lock: "FOR UPDATE")
 
       if case_record.assignee_user_id != user_id, do: Repo.rollback(:not_assignee)
+      # Guard the state machine: a case that is already resolved must not be
+      # re-resolved — a stray "resume" would re-arm automation on a conversation a
+      # human explicitly closed.
+      unless case_record.status in ["open", "acknowledged"], do: Repo.rollback(:already_resolved)
 
       conversation = Repo.get!(Conversation, case_record.conversation_id)
       resolved = case_record |> Case.resolve_changeset(resolution) |> Repo.update!()
