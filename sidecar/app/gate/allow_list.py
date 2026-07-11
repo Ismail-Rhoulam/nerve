@@ -58,6 +58,10 @@ _WORKFLOW_CATEGORICAL: frozenset[str] = frozenset(
     {"stage", "workflow_status", "pause_reason"}
 )
 
+_CRM_CATEGORICAL: frozenset[str] = frozenset(
+    {"crm_system", "crm_action", "crm_result", "crm_ref_state", "failure_kind"}
+)
+
 # Banded numerics that recur across many event families. Declared per-event
 # (never globally) so each event's surface is explicit and auditable.
 #   employee_count          -> EMPLOYEE_BANDS   (company size)
@@ -176,7 +180,18 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
     # --- Funnel / outcomes --------------------------------------------------
     "sql_handoff": {
         "numeric": {"days_since_first_touch"},
-        "categorical": set(_BASE_CATEGORICAL) | {"handoff_reason"},
+        "categorical": set(_BASE_CATEGORICAL)
+        | {"handoff_reason", "crm_system", "crm_ref_state"},
+        "text": set(),
+    },
+    "crm_sync_succeeded": {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL) | set(_CRM_CATEGORICAL),
+        "text": set(),
+    },
+    "crm_sync_failed": {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL) | set(_CRM_CATEGORICAL),
         "text": set(),
     },
     "meeting_booked": {

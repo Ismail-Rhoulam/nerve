@@ -15,7 +15,7 @@ defmodule Nerve.Workflows.ActionWorker do
       timestamp: :scheduled_at,
       keys: [:prospect_id],
       fields: [:worker, :args],
-      states: [:scheduled, :available, :executing, :retryable, :suspended]
+      states: [:scheduled]
     ]
 
   alias Nerve.{Tenancy, Prospects, Scheduler, Workflows}

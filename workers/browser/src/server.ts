@@ -132,6 +132,7 @@ export function buildServer(config: ServerConfig) {
             ok: false,
             session_health: "ok",
             failed: true,
+            outcome: "failed_safe",
             error: message,
             events: [
               {

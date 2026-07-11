@@ -3,7 +3,7 @@ defmodule Nerve.Accounts.User do
   use Ecto.Schema
   import Ecto.Changeset
 
-  @roles ~w(operator admin)
+  @roles ~w(admin operator reviewer viewer)
 
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id
@@ -67,4 +67,6 @@ defmodule Nerve.Accounts.User do
     Bcrypt.no_user_verify()
     false
   end
+
+  def roles, do: @roles
 end

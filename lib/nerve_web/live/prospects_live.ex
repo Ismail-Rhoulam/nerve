@@ -4,17 +4,42 @@ defmodule NerveWeb.ProspectsLive do
 
   alias Nerve.Prospects
 
+  @default_filters %{
+    q: "",
+    status: "",
+    fit_band: "",
+    source_band: "",
+    sort: "priority"
+  }
+
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, page_title: "Prospects") |> load()}
+    {:ok, assign(socket, page_title: "Prospects", filters: @default_filters) |> load()}
+  end
+
+  @impl true
+  def handle_event("filter", %{"filters" => params}, socket) do
+    {:noreply, socket |> assign(filters: normalize_filters(params)) |> load()}
+  end
+
+  def handle_event("reset_filters", _params, socket) do
+    {:noreply, socket |> assign(filters: @default_filters) |> load()}
   end
 
   defp load(socket) do
-    entries = Prospects.priority_queue(socket.assigns.current_tenant)
+    tenant = socket.assigns.current_tenant
+    filters = socket.assigns.filters
+    all_entries = Prospects.priority_queue(tenant)
+    entries = Prospects.priority_queue(tenant, filter_opts(filters))
 
     socket
+    |> assign(filters_form: to_form(form_params(filters), as: :filters))
     |> assign(prospect_stats: prospect_stats(entries))
     |> assign(prospect_entries: entries)
+    |> assign(total_prospects: length(all_entries))
+    |> assign(visible_prospects: length(entries))
+    |> assign(active_filters: active_filter_count(filters))
+    |> assign(source_options: source_options(all_entries))
   end
 
   @impl true
@@ -24,6 +49,73 @@ defmodule NerveWeb.ProspectsLive do
       Prospects
       <:subtitle>Fit allocates the daily action budget; Warmth earns the message.</:subtitle>
     </.header>
+
+    <section class="nerve-panel mb-5 p-4">
+      <.form
+        for={@filters_form}
+        id="prospect-filters"
+        phx-change="filter"
+        phx-submit="filter"
+        class="grid gap-3 xl:grid-cols-[minmax(18rem,2fr)_repeat(4,minmax(9rem,1fr))_auto]"
+      >
+        <.input
+          field={@filters_form[:q]}
+          label="Search"
+          placeholder="Name, company, role, signal"
+        />
+
+        <.input
+          field={@filters_form[:status]}
+          type="select"
+          label="Status"
+          prompt="All statuses"
+          options={status_options()}
+        />
+
+        <.input
+          field={@filters_form[:fit_band]}
+          type="select"
+          label="Fit band"
+          prompt="All bands"
+          options={fit_band_options()}
+        />
+
+        <.input
+          field={@filters_form[:source_band]}
+          type="select"
+          label="Source"
+          prompt="All sources"
+          options={@source_options}
+        />
+
+        <.input
+          field={@filters_form[:sort]}
+          type="select"
+          label="Sort"
+          options={sort_options()}
+        />
+
+        <div class="flex items-end">
+          <button
+            type="button"
+            phx-click="reset_filters"
+            class="inline-flex min-h-9 w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-semibold text-zinc-700 shadow-sm transition hover:bg-zinc-50"
+          >
+            <.icon name="hero-arrow-path" class="size-4" /> Reset
+          </button>
+        </div>
+      </.form>
+
+      <div class="mt-4 flex flex-wrap items-center gap-2 text-sm text-zinc-600">
+        <.pill tone={if @active_filters > 0, do: "blue", else: "zinc"}>
+          {@visible_prospects} shown
+        </.pill>
+        <span>from {@total_prospects} total prospects</span>
+        <span :if={@active_filters > 0} class="text-zinc-400">
+          {@active_filters} active filters
+        </span>
+      </div>
+    </section>
 
     <section class="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <.stat label="Total prospects" value={@prospect_stats.total} icon="hero-users" />
@@ -59,7 +151,13 @@ defmodule NerveWeb.ProspectsLive do
 
       <:col :let={entry} label="Company">
         <% p = entry.prospect %>
-        <span class="font-medium text-zinc-800">{p.company_name || "-"}</span>
+        <div class="min-w-40">
+          <span class="font-medium text-zinc-800">{p.company_name || "-"}</span>
+
+          <div class="mt-1">
+            <.pill tone="zinc">{source_label(p)}</.pill>
+          </div>
+        </div>
       </:col>
 
       <:col :let={entry} label="Priority">
@@ -89,8 +187,30 @@ defmodule NerveWeb.ProspectsLive do
         <span class="font-medium text-zinc-900">{entry.next_action}</span>
       </:col>
 
-      <:col :let={entry} label="Why">
-        <span class="text-zinc-600">{entry.reason}</span>
+      <:col :let={entry} label="Decision">
+        <div class="max-w-xl">
+          <div class="flex flex-wrap items-center gap-2">
+            <.pill tone={action_level_tone(entry.decision.action_level)}>
+              {action_level_label(entry.decision.action_level)}
+            </.pill>
+            <span class="font-medium text-zinc-900">{entry.decision.summary}</span>
+          </div>
+
+          <p class="mt-1 text-xs leading-5 text-zinc-500">{entry.reason}</p>
+
+          <div class="mt-2 flex flex-wrap gap-1">
+            <span
+              :for={signal <- decision_signals(entry)}
+              class="inline-flex rounded-md bg-zinc-50 px-2 py-1 text-xs font-medium text-zinc-600 ring-1 ring-zinc-200"
+            >
+              {signal}
+            </span>
+          </div>
+
+          <p :if={first_risk(entry)} class="mt-2 text-xs font-medium text-rose-700">
+            {first_risk(entry)}
+          </p>
+        </div>
       </:col>
 
       <:col :let={entry} label="Connected">
@@ -105,6 +225,14 @@ defmodule NerveWeb.ProspectsLive do
         <.pill tone={status_tone(p.status)}>{p.status}</.pill>
       </:col>
     </.table>
+
+    <div
+      :if={@prospect_entries == []}
+      class="mt-4 rounded-lg border border-dashed border-zinc-300 bg-white p-8 text-center"
+    >
+      <p class="text-sm font-semibold text-zinc-900">No prospects match these filters.</p>
+      <p class="mt-1 text-sm text-zinc-500">Reset filters or run discovery to widen the queue.</p>
+    </div>
     """
   end
 
@@ -156,6 +284,94 @@ defmodule NerveWeb.ProspectsLive do
     }
   end
 
+  defp normalize_filters(params) when is_map(params) do
+    %{
+      q: string_filter(params["q"]),
+      status: string_filter(params["status"]),
+      fit_band: string_filter(params["fit_band"]),
+      source_band: string_filter(params["source_band"]),
+      sort: nil_if_blank(string_filter(params["sort"])) || "priority"
+    }
+  end
+
+  defp filter_opts(filters) do
+    [
+      query: nil_if_blank(filters.q),
+      status: nil_if_blank(filters.status),
+      fit_band: nil_if_blank(filters.fit_band),
+      source_band: nil_if_blank(filters.source_band),
+      sort: filters.sort
+    ]
+  end
+
+  defp form_params(filters) do
+    %{
+      "q" => filters.q,
+      "status" => filters.status,
+      "fit_band" => filters.fit_band,
+      "source_band" => filters.source_band,
+      "sort" => filters.sort
+    }
+  end
+
+  defp active_filter_count(filters) do
+    [filters.q, filters.status, filters.fit_band, filters.source_band]
+    |> Enum.count(&(nil_if_blank(&1) != nil))
+  end
+
+  defp string_filter(nil), do: ""
+
+  defp string_filter(value) do
+    value
+    |> to_string()
+    |> String.trim()
+  end
+
+  defp nil_if_blank(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp nil_if_blank(_value), do: nil
+
+  defp source_options(entries) do
+    entries
+    |> Enum.map(&source_band(&1.prospect))
+    |> Enum.reject(&blank?/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map(&{humanize_label(&1), &1})
+  end
+
+  defp status_options do
+    [
+      {"Suspect", "suspect"},
+      {"Qualified", "qualified"},
+      {"Engaging", "engaging"},
+      {"Warm", "warm"},
+      {"SQL", "sql"},
+      {"Frozen", "frozen"},
+      {"Discarded", "discarded"}
+    ]
+  end
+
+  defp fit_band_options do
+    [{"Priority", "priority"}, {"Standard", "standard"}, {"Discard", "discard"}]
+  end
+
+  defp sort_options do
+    [
+      {"Priority queue", "priority"},
+      {"Highest Fit", "fit"},
+      {"Highest Warmth", "warmth"},
+      {"Latest signal", "last_signal"},
+      {"Newest import", "imported"},
+      {"Name", "name"}
+    ]
+  end
+
   defp category_label(:ready_for_outreach), do: "Ready for outreach"
   defp category_label(:needs_connection), do: "Needs connection"
   defp category_label(:warming_up), do: "Warming up"
@@ -166,6 +382,50 @@ defmodule NerveWeb.ProspectsLive do
   defp category_tone(:needs_connection), do: "blue"
   defp category_tone(:warming_up), do: "amber"
   defp category_tone(_), do: "zinc"
+
+  defp action_level_label(:act_now), do: "Act now"
+  defp action_level_label(:prepare), do: "Prepare"
+  defp action_level_label(:wait), do: "Wait"
+  defp action_level_label(:hold), do: "Hold"
+  defp action_level_label(:stop), do: "Stop"
+
+  defp action_level_tone(:act_now), do: "emerald"
+  defp action_level_tone(:prepare), do: "blue"
+  defp action_level_tone(:wait), do: "amber"
+  defp action_level_tone(:hold), do: "zinc"
+  defp action_level_tone(:stop), do: "rose"
+
+  defp decision_signals(entry) do
+    Enum.take(entry.decision.fit_reasons, 2) ++ Enum.take(entry.decision.warmth_reasons, 2)
+  end
+
+  defp first_risk(entry), do: List.first(entry.decision.risk_flags)
+
+  defp source_label(prospect) do
+    prospect
+    |> source_band()
+    |> case do
+      nil -> "Unknown source"
+      source -> humanize_label(source)
+    end
+  end
+
+  defp source_band(%{fit_features: features}) when is_map(features) do
+    Map.get(features, "source_band") || Map.get(features, :source_band)
+  end
+
+  defp source_band(_prospect), do: nil
+
+  defp humanize_label(value) do
+    value
+    |> to_string()
+    |> String.replace("_", " ")
+    |> String.capitalize()
+  end
+
+  defp blank?(nil), do: true
+  defp blank?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank?(_value), do: false
 
   defp fit_tone("priority"), do: "emerald"
   defp fit_tone("discard"), do: "zinc"

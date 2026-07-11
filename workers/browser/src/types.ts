@@ -63,6 +63,7 @@ export type Params = z.infer<typeof ParamsSchema>;
 export const ExecuteRequestSchema = z.object({
   action: ActionSchema,
   user_id: z.string().min(1),
+  idempotency_key: z.string().min(1).optional(),
   params: ParamsSchema.default({}),
   proxy_url: z.string().min(1),
   dry_run: z.boolean().default(false),
@@ -109,6 +110,7 @@ export interface ExecuteFailedResponse {
   ok: false;
   session_health: "ok";
   failed: true;
+  outcome: "failed_safe" | "outcome_unknown";
   error: string;
   events: WorkerEvent[];
 }

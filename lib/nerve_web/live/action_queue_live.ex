@@ -5,17 +5,47 @@ defmodule NerveWeb.ActionQueueLive do
   """
   use NerveWeb, :live_view
 
-  alias Nerve.{Pilot, Prospects, Workflows}
-
-  @daily_cap 30
+  alias Nerve.{Accounts, Outreach, Pilot, Prospects, Scheduler, Workflows}
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, socket |> assign(daily_cap: @daily_cap, page_title: "Action queue") |> load_queue()}
+    {:ok, socket |> assign(page_title: "Action queue") |> load_queue()}
   end
 
   @impl true
   def handle_event("start_workflow", %{"id" => id}, socket) do
+    with :ok <- authorize(socket, :manage_workflows) do
+      start_workflow(id, socket)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  def handle_event("pause_workflow", %{"id" => id}, socket) do
+    with :ok <- authorize(socket, :manage_workflows) do
+      pause_workflow(id, socket)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  def handle_event("resume_workflow", %{"id" => id}, socket) do
+    with :ok <- authorize(socket, :manage_workflows) do
+      resume_workflow(id, socket)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  def handle_event("freeze_workflow", %{"id" => id}, socket) do
+    with :ok <- authorize(socket, :manage_workflows) do
+      freeze_workflow(id, socket)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  defp start_workflow(id, socket) do
     tenant = socket.assigns.current_tenant
     prospect = Prospects.get!(tenant, id)
 
@@ -28,7 +58,7 @@ defmodule NerveWeb.ActionQueueLive do
     end
   end
 
-  def handle_event("pause_workflow", %{"id" => id}, socket) do
+  defp pause_workflow(id, socket) do
     tenant = socket.assigns.current_tenant
     prospect = Prospects.get!(tenant, id)
 
@@ -41,7 +71,7 @@ defmodule NerveWeb.ActionQueueLive do
     end
   end
 
-  def handle_event("resume_workflow", %{"id" => id}, socket) do
+  defp resume_workflow(id, socket) do
     tenant = socket.assigns.current_tenant
     prospect = Prospects.get!(tenant, id)
 
@@ -54,7 +84,7 @@ defmodule NerveWeb.ActionQueueLive do
     end
   end
 
-  def handle_event("freeze_workflow", %{"id" => id}, socket) do
+  defp freeze_workflow(id, socket) do
     tenant = socket.assigns.current_tenant
     prospect = Prospects.get!(tenant, id)
 
@@ -73,7 +103,8 @@ defmodule NerveWeb.ActionQueueLive do
     <.header>
       Today's action queue
       <:subtitle>
-        Hard cap {@daily_cap} actions/day. Fit prioritizes spend; Warmth earns outreach.
+        {@quota.daily_remaining}/{@quota.daily_cap} LinkedIn actions left today. Fit prioritizes
+        spend; Warmth earns outreach.
       </:subtitle>
     </.header>
 
@@ -85,20 +116,30 @@ defmodule NerveWeb.ActionQueueLive do
       </div>
 
       <div class="nerve-panel p-4">
-        <p class="nerve-kicker">Daily cap</p>
+        <p class="nerve-kicker">LinkedIn actions left</p>
 
-        <p class="mt-1 text-2xl font-semibold text-zinc-950">{@daily_cap}</p>
+        <p class="mt-1 text-2xl font-semibold text-zinc-950">{@quota.daily_remaining}</p>
+        <p class="text-sm text-zinc-500">{@quota.daily_used} used of {@quota.daily_cap}</p>
       </div>
 
-      <div class="nerve-panel flex items-center gap-3 p-4">
-        <span class="flex size-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-          <.icon name="hero-clock" class="size-5" />
+      <div class={["nerve-panel flex items-start gap-3 p-4", quota_panel_class(@quota.status)]}>
+        <span class={[
+          "flex size-10 items-center justify-center rounded-lg",
+          quota_icon_class(@quota.status)
+        ]}>
+          <.icon name={quota_icon(@quota.status)} class="size-5" />
         </span>
 
-        <p class="text-sm leading-6 text-zinc-600">
-          Pilot runs <strong class="text-zinc-950">below</strong>
-          safe limits. Every workflow still respects approvals and quotas.
-        </p>
+        <div>
+          <p class="font-semibold text-zinc-950">{@quota.status_label}</p>
+          <p class="text-sm leading-6 text-zinc-600">
+            {@quota.weekly_connection_remaining}/{@quota.weekly_connection_cap} connection requests
+            left this week.
+          </p>
+          <p :for={warning <- Enum.take(@quota.warnings, 2)} class="mt-1 text-xs text-zinc-500">
+            {warning}
+          </p>
+        </div>
       </div>
     </section>
 
@@ -139,12 +180,74 @@ defmodule NerveWeb.ActionQueueLive do
 
       <:col :let={{entry, _i}} label="Next step">{entry.next_action}</:col>
 
-      <:col :let={{entry, _i}} label="Reason">{entry.reason}</:col>
+      <:col :let={{entry, _i}} label="Approval">
+        <div class="min-w-36">
+          <.link
+            :if={entry.pending_draft}
+            navigate={~p"/approvals/#{entry.pending_draft.id}"}
+            class="inline-flex items-center gap-2 rounded-lg bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100"
+          >
+            <.icon name="hero-pencil-square" class="size-4" />
+            {pending_draft_label(entry.pending_draft)}
+          </.link>
+
+          <span
+            :if={is_nil(entry.pending_draft)}
+            class="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-2 py-1 text-xs font-semibold text-zinc-500 ring-1 ring-zinc-200"
+          >
+            <.icon name="hero-check-circle" class="size-4" /> No pending draft
+          </span>
+        </div>
+      </:col>
+
+      <:col :let={{entry, _i}} label="Decision">
+        <div class="max-w-xl">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class={action_level_class(entry.decision.action_level)}>
+              {action_level_label(entry.decision.action_level)}
+            </span>
+            <span class="font-medium text-zinc-900">{entry.decision.summary}</span>
+          </div>
+
+          <p class="mt-1 text-xs leading-5 text-zinc-500">{entry.reason}</p>
+
+          <div class="mt-2 flex flex-wrap gap-1">
+            <span
+              :for={signal <- decision_signals(entry)}
+              class="inline-flex rounded-md bg-zinc-50 px-2 py-1 text-xs font-medium text-zinc-600 ring-1 ring-zinc-200"
+            >
+              {signal}
+            </span>
+          </div>
+
+          <p :if={first_risk(entry)} class="mt-2 text-xs font-medium text-rose-700">
+            {first_risk(entry)}
+          </p>
+        </div>
+      </:col>
 
       <:col :let={{entry, _i}} label="">
         <div class="flex flex-wrap gap-2">
+          <.link
+            navigate={~p"/prospects/#{entry.prospect.id}"}
+            class="inline-flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50"
+          >
+            <.icon name="hero-user-circle" class="size-4" /> Open
+          </.link>
+
+          <.link
+            :if={entry.pending_draft}
+            navigate={~p"/approvals/#{entry.pending_draft.id}"}
+            class="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-amber-400"
+          >
+            <.icon name="hero-pencil-square" class="size-4" /> Review draft
+          </.link>
+
           <button
-            :if={entry.workflow.can_start}
+            :if={
+              is_nil(entry.pending_draft) and entry.workflow.can_start and @can_manage_workflows and
+                is_nil(@quota.blocked_reason)
+            }
             type="button"
             phx-click="start_workflow"
             phx-value-id={entry.prospect.id}
@@ -154,7 +257,19 @@ defmodule NerveWeb.ActionQueueLive do
           </button>
 
           <button
-            :if={entry.workflow.can_pause}
+            :if={
+              is_nil(entry.pending_draft) and entry.workflow.can_start and @can_manage_workflows and
+                not is_nil(@quota.blocked_reason)
+            }
+            type="button"
+            disabled
+            class="inline-flex cursor-not-allowed items-center gap-2 rounded-lg bg-zinc-200 px-3 py-2 text-sm font-semibold text-zinc-500"
+          >
+            <.icon name="hero-pause-circle" class="size-4" /> Quota paused
+          </button>
+
+          <button
+            :if={is_nil(entry.pending_draft) and entry.workflow.can_pause and @can_manage_workflows}
             type="button"
             phx-click="pause_workflow"
             phx-value-id={entry.prospect.id}
@@ -164,7 +279,7 @@ defmodule NerveWeb.ActionQueueLive do
           </button>
 
           <button
-            :if={entry.workflow.can_resume}
+            :if={is_nil(entry.pending_draft) and entry.workflow.can_resume and @can_manage_workflows}
             type="button"
             phx-click="resume_workflow"
             phx-value-id={entry.prospect.id}
@@ -174,7 +289,7 @@ defmodule NerveWeb.ActionQueueLive do
           </button>
 
           <button
-            :if={entry.workflow.can_freeze}
+            :if={entry.workflow.can_freeze and @can_manage_workflows}
             type="button"
             phx-click="freeze_workflow"
             phx-value-id={entry.prospect.id}
@@ -191,15 +306,31 @@ defmodule NerveWeb.ActionQueueLive do
   defp load_queue(socket) do
     tenant = socket.assigns.current_tenant
 
+    entries = Pilot.action_queue(tenant)
+    pending_drafts = Outreach.pending_for_prospects(tenant, Enum.map(entries, & &1.prospect.id))
+
     queue =
-      tenant
-      |> Pilot.action_queue()
-      |> Enum.map(fn entry ->
-        Map.put(entry, :workflow, Workflows.workflow_summary(tenant, entry.prospect.id))
+      Enum.map(entries, fn entry ->
+        entry
+        |> Map.put(:workflow, Workflows.workflow_summary(tenant, entry.prospect.id))
+        |> Map.put(:pending_draft, Map.get(pending_drafts, entry.prospect.id))
       end)
 
-    assign(socket, queue: queue)
+    assign(socket,
+      queue: queue,
+      quota: Scheduler.quota_status(tenant.id),
+      can_manage_workflows: Accounts.can?(socket.assigns.current_user, :manage_workflows)
+    )
   end
+
+  defp authorize(socket, permission) do
+    if Accounts.can?(socket.assigns.current_user, permission),
+      do: :ok,
+      else: {:error, :unauthorized}
+  end
+
+  defp unauthorized(socket),
+    do: put_flash(socket, :error, "You do not have permission for this action.")
 
   defp category_label(:ready_for_outreach), do: "Ready for outreach"
   defp category_label(:needs_connection), do: "Needs connection"
@@ -227,6 +358,40 @@ defmodule NerveWeb.ActionQueueLive do
     do:
       "inline-flex rounded-md bg-zinc-100 px-2 py-1 text-xs font-semibold text-zinc-500 ring-1 ring-zinc-200"
 
+  defp action_level_label(:act_now), do: "Act now"
+  defp action_level_label(:prepare), do: "Prepare"
+  defp action_level_label(:wait), do: "Wait"
+  defp action_level_label(:hold), do: "Hold"
+  defp action_level_label(:stop), do: "Stop"
+
+  defp action_level_class(:act_now),
+    do:
+      "inline-flex rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200"
+
+  defp action_level_class(:prepare),
+    do:
+      "inline-flex rounded-md bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700 ring-1 ring-blue-200"
+
+  defp action_level_class(:wait),
+    do:
+      "inline-flex rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200"
+
+  defp action_level_class(:hold),
+    do:
+      "inline-flex rounded-md bg-zinc-100 px-2 py-1 text-xs font-semibold text-zinc-500 ring-1 ring-zinc-200"
+
+  defp action_level_class(:stop),
+    do:
+      "inline-flex rounded-md bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 ring-1 ring-rose-200"
+
+  defp decision_signals(entry) do
+    Enum.take(entry.decision.fit_reasons, 2) ++ Enum.take(entry.decision.warmth_reasons, 2)
+  end
+
+  defp first_risk(entry), do: List.first(entry.decision.risk_flags)
+
+  defp pending_draft_label(%{kind: kind}), do: "Review #{kind}"
+
   defp workflow_class(:not_started), do: "text-zinc-500"
   defp workflow_class(:running), do: "font-semibold text-blue-700"
   defp workflow_class(:paused), do: "font-semibold text-amber-700"
@@ -235,12 +400,28 @@ defmodule NerveWeb.ActionQueueLive do
   defp start_error(:not_startable), do: "This prospect is not startable from the action queue."
   defp start_error(:workflow_paused), do: "This workflow is paused and needs operator attention."
   defp start_error(:workflow_terminal), do: "This workflow is already finished."
+  defp start_error(:daily_cap), do: "Daily LinkedIn action quota is reached."
+  defp start_error(:weekly_cap), do: "Weekly connection-request quota is reached."
   defp start_error(_reason), do: "Could not start workflow."
 
   defp workflow_error(:workflow_not_started), do: "This workflow has not been started."
   defp workflow_error(:workflow_terminal), do: "This workflow is already finished."
   defp workflow_error(:workflow_not_paused), do: "This workflow is not paused."
+  defp workflow_error(:daily_cap), do: "Daily LinkedIn action quota is reached."
+  defp workflow_error(:weekly_cap), do: "Weekly connection-request quota is reached."
 
   defp workflow_error(:approval_required),
     do: "Approve or reject the pending message draft first."
+
+  defp quota_panel_class(:blocked), do: "border-rose-200 bg-rose-50"
+  defp quota_panel_class(:watch), do: "border-amber-200 bg-amber-50"
+  defp quota_panel_class(_status), do: "border-emerald-200 bg-emerald-50"
+
+  defp quota_icon_class(:blocked), do: "bg-white text-rose-700"
+  defp quota_icon_class(:watch), do: "bg-white text-amber-700"
+  defp quota_icon_class(_status), do: "bg-white text-emerald-700"
+
+  defp quota_icon(:blocked), do: "hero-no-symbol"
+  defp quota_icon(:watch), do: "hero-clock"
+  defp quota_icon(_status), do: "hero-shield-check"
 end

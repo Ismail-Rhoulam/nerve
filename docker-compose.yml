@@ -46,6 +46,9 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY}
       LLM_COMMENT_MODEL: ${LLM_COMMENT_MODEL:-claude-haiku-4-5}
       LLM_MESSAGE_MODEL: ${LLM_MESSAGE_MODEL:-claude-opus-4-8}
+      CRM_PROVIDER: ${CRM_PROVIDER:-mock}
+      HUBSPOT_API_BASE: ${HUBSPOT_API_BASE:-https://api.hubapi.com}
+      HUBSPOT_API_TOKEN: ${HUBSPOT_API_TOKEN:-}
     networks: [internal]
 
   sidecar:

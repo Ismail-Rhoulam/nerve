@@ -5,7 +5,9 @@ defmodule Nerve.WorkflowsTest do
   """
   use Nerve.DataCase, async: false
 
-  alias Nerve.{Workflows, Prospects, Outreach, Events}
+  alias Nerve.{Workflows, Prospects, Outreach, Events, Scheduler, Tenancy}
+  alias Nerve.BrowserOps.ActionAttempt
+  alias Nerve.Workflows.State
 
   setup do
     stub_browser_ok()
@@ -44,12 +46,206 @@ defmodule Nerve.WorkflowsTest do
     |> Repo.all()
   end
 
+  defp clear_workflow_jobs(prospect_id) do
+    query =
+      [worker: Nerve.Workflows.ActionWorker, args: %{prospect_id: prospect_id}]
+      |> Oban.Job.query()
+
+    {:ok, _count} = Oban.delete_all_jobs(query)
+    :ok
+  end
+
+  defp put_stage(tenant, prospect, attrs) do
+    {:ok, state} = Workflows.ensure_state(tenant, prospect)
+
+    Tenancy.with_tenant(tenant, fn ->
+      state
+      |> State.changeset(Enum.into(attrs, %{}))
+      |> Repo.update!()
+    end)
+  end
+
+  defp run_current_stage(tenant, prospect) do
+    state = Workflows.get_state(tenant, prospect.id)
+    prospect = Prospects.get!(tenant, prospect.id)
+    Workflows.run_step(tenant, prospect, state)
+  end
+
+  defp assert_single_future_job(prospect_id) do
+    [job] = workflow_jobs(prospect_id)
+    assert job.state in ["scheduled", "available"]
+    assert job.args["prospect_id"] == prospect_id
+    job
+  end
+
+  defp action_attempts(tenant, prospect) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.all(
+        from a in ActionAttempt,
+          where: a.prospect_id == ^prospect.id,
+          order_by: [asc: a.inserted_at]
+      )
+    end)
+  end
+
   test "advances strictly follow → like → connect → wait_warmth", %{tenant: t, prospect: p} do
     {:ok, state} = Workflows.ensure_state(t, p)
     assert state.stage == "follow"
     assert step(t, p.id) == "like"
     assert step(t, p.id) == "connect"
     assert step(t, p.id) == "wait_warmth"
+  end
+
+  test "browser workflow actions send exact action-specific params", %{
+    tenant: t,
+    user: u,
+    prospect: p
+  } do
+    parent = self()
+    post_url = p.engagement_post_url
+
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:browser_execute, Jason.decode!(body)})
+
+      Req.Test.json(conn, %{
+        "ok" => true,
+        "session_health" => "ok",
+        "result" => %{},
+        "events" => []
+      })
+    end)
+
+    put_stage(t, p, stage: "follow", next_action_at: nil)
+    clear_workflow_jobs(p.id)
+    assert :ok = run_current_stage(t, p)
+
+    assert_receive {:browser_execute,
+                    %{
+                      "action" => "follow",
+                      "params" => %{"profile_url" => profile_url} = params
+                    }}
+
+    assert params == %{"profile_url" => profile_url}
+
+    put_stage(t, p, stage: "like", next_action_at: nil)
+    clear_workflow_jobs(p.id)
+    assert :ok = run_current_stage(t, p)
+
+    assert_receive {:browser_execute,
+                    %{
+                      "action" => "like",
+                      "params" =>
+                        %{"profile_url" => profile_url, "post_url" => ^post_url} = params
+                    }}
+
+    assert params == %{"profile_url" => profile_url, "post_url" => post_url}
+
+    put_stage(t, p, stage: "connect", next_action_at: nil)
+    clear_workflow_jobs(p.id)
+    assert :ok = run_current_stage(t, p)
+
+    assert_receive {:browser_execute,
+                    %{
+                      "action" => "connection_request",
+                      "params" => %{"profile_url" => profile_url} = params
+                    }}
+
+    assert params == %{"profile_url" => profile_url}
+
+    {:ok, draft} = Outreach.create_draft(t, p, "message", "Hi Jane - approved.", %{})
+    {:ok, approved} = Outreach.approve_draft(t, draft.id, %{"body" => draft.body}, u.id)
+
+    put_stage(t, p,
+      stage: "outreach_send",
+      pending_draft_id: approved.id,
+      next_action_at: nil,
+      paused: false
+    )
+
+    clear_workflow_jobs(p.id)
+    assert :ok = run_current_stage(t, p)
+
+    assert_receive {:browser_execute,
+                    %{
+                      "action" => "message",
+                      "params" =>
+                        %{
+                          "profile_url" => profile_url,
+                          "message_body" => "Hi Jane - approved."
+                        } = params
+                    }}
+
+    assert params == %{"profile_url" => profile_url, "message_body" => "Hi Jane - approved."}
+  end
+
+  test "like stage skips safely when discovery has no provenance-backed post", %{tenant: t} do
+    parent = self()
+    prospect = prospect_fixture(t, engagement_post_url: nil, engagement_post_source: nil)
+
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:browser_execute, Jason.decode!(body)})
+      Req.Test.json(conn, %{"ok" => true, "session_health" => "ok", "result" => %{}})
+    end)
+
+    put_stage(t, prospect, stage: "like", next_action_at: nil)
+    clear_workflow_jobs(prospect.id)
+
+    assert {:cancel, "no provenance-backed post for like - skipped"} =
+             run_current_stage(t, prospect)
+
+    assert Workflows.get_state(t, prospect.id).stage == "connect"
+    assert_single_future_job(prospect.id)
+    refute_receive {:browser_execute, _}
+  end
+
+  test "ambiguous mutating action outcome pauses instead of retrying", %{tenant: t, prospect: p} do
+    parent = self()
+
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:browser_execute, Jason.decode!(body)})
+
+      conn
+      |> Plug.Conn.put_status(502)
+      |> Req.Test.json(%{
+        "ok" => false,
+        "session_health" => "ok",
+        "failed" => true,
+        "outcome" => "outcome_unknown",
+        "error" => "transport dropped after click",
+        "events" => []
+      })
+    end)
+
+    put_stage(t, p, stage: "connect", next_action_at: nil, paused: false)
+    clear_workflow_jobs(p.id)
+
+    assert {:cancel, "action outcome unknown - paused for reconciliation"} =
+             run_current_stage(t, p)
+
+    assert_receive {:browser_execute,
+                    %{
+                      "action" => "connection_request",
+                      "idempotency_key" => idempotency_key,
+                      "params" => %{"profile_url" => _profile_url}
+                    }}
+
+    assert is_binary(idempotency_key)
+
+    [attempt] = action_attempts(t, p)
+    assert attempt.id == idempotency_key
+    assert attempt.action == "connection_request"
+    assert attempt.status == "outcome_unknown"
+    assert attempt.error == "transport dropped after click"
+
+    paused = Workflows.get_state(t, p.id)
+    assert paused.paused
+    assert paused.paused_reason == "action_outcome_unknown"
+
+    assert {:cancel, "workflow paused"} = Workflows.run_step(t, Prospects.get!(t, p.id), paused)
+    refute_receive {:browser_execute, _}
   end
 
   test "never skips a cold profile ahead to outreach", %{tenant: t, prospect: p} do
@@ -85,12 +281,50 @@ defmodule Nerve.WorkflowsTest do
     assert event.payload["workflow_status"] == "running"
   end
 
+  test "successor scheduling leaves exactly one future tick for runnable stages", %{
+    tenant: t,
+    prospect: p
+  } do
+    for stage <- ["follow", "like", "connect", "wait_warmth"] do
+      put_stage(t, p, stage: stage, next_action_at: nil, paused: false)
+      clear_workflow_jobs(p.id)
+
+      assert :ok = run_current_stage(t, p)
+      assert_single_future_job(p.id)
+    end
+  end
+
+  test "cap deferral leaves exactly one future tick", %{tenant: t, prospect: p} do
+    put_stage(t, p, stage: "follow", next_action_at: nil, paused: false)
+    clear_workflow_jobs(p.id)
+
+    for _ <- 1..30, do: Scheduler.reserve(t.id, :like)
+
+    assert {:cancel, reason} = run_current_stage(t, p)
+    assert reason =~ "daily_cap"
+    assert_single_future_job(p.id)
+  end
+
   test "start_from_queue refuses low-Fit prospects", %{tenant: t, prospect: p} do
     {:ok, p} =
       Prospects.apply_scores(t, p, %{fit_score: 30, fit_band: "discard", warmth_score: 80})
 
     assert {:error, :not_startable} = Workflows.start_from_queue(t, p)
     assert Workflows.get_state(t, p.id) == nil
+  end
+
+  test "start_from_queue refuses when the daily LinkedIn quota is exhausted", %{
+    tenant: t,
+    prospect: p
+  } do
+    {:ok, p} =
+      Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 10})
+
+    for _ <- 1..30, do: Scheduler.reserve(t.id, :like)
+
+    assert {:error, :daily_cap} = Workflows.start_from_queue(t, p)
+    assert Workflows.get_state(t, p.id) == nil
+    assert workflow_jobs(p.id) == []
   end
 
   test "operator pause and resume keep a workflow controllable from the queue", %{
@@ -123,6 +357,26 @@ defmodule Nerve.WorkflowsTest do
     assert resumed_event = workflow_event(p, "workflow_resumed")
     assert resumed_event.payload["workflow_status"] == "running"
     assert resumed_event.payload["pause_reason"] == "operator_pause"
+  end
+
+  test "resume_from_queue keeps a paused workflow paused when daily quota is exhausted", %{
+    tenant: t,
+    prospect: p
+  } do
+    {:ok, p} =
+      Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 10})
+
+    {:ok, _state} = Workflows.start_from_queue(t, p)
+    {:ok, paused} = Workflows.pause_from_queue(t, p)
+    assert paused.paused
+
+    for _ <- 1..30, do: Scheduler.reserve(t.id, :like)
+
+    assert {:error, :daily_cap} = Workflows.resume_from_queue(t, p)
+
+    still_paused = Workflows.get_state(t, p.id)
+    assert still_paused.paused
+    assert still_paused.paused_reason == "operator_pause"
   end
 
   test "resume replaces a stale future workflow tick with an immediate job", %{

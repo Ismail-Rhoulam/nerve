@@ -14,6 +14,7 @@ defmodule Nerve.Events.Event do
     message_sent message_replied reply_classified sql_handoff meeting_booked
     deal_won deal_lost account_warning account_restricted
     workflow_started workflow_paused workflow_resumed workflow_frozen
+    crm_sync_succeeded crm_sync_failed
   )
 
   @primary_key false

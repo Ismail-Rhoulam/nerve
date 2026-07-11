@@ -73,6 +73,27 @@ defmodule Nerve.Outreach.Draft do
   end
 
   @doc false
+  def edit_changeset(%__MODULE__{status: "pending"} = draft, attrs) do
+    draft
+    |> cast(attrs, [:body])
+    |> update_change(:body, &String.trim/1)
+    |> validate_required([:body])
+  end
+
+  def edit_changeset(%__MODULE__{} = draft, _attrs) do
+    draft
+    |> change()
+    |> add_error(:status, "only a pending draft can be edited")
+  end
+
+  @doc false
+  def terminal_prospect_changeset(%__MODULE__{} = draft, status) do
+    draft
+    |> change()
+    |> add_error(:prospect_id, "prospect is #{status}")
+  end
+
+  @doc false
   def reject_changeset(%__MODULE__{status: "pending"} = draft, approver_id) do
     draft
     |> change(status: "rejected", approved_by: approver_id, approved_at: DateTime.utc_now())

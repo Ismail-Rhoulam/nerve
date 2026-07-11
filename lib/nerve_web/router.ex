@@ -36,8 +36,10 @@ defmodule NerveWeb.Router do
     live_session :require_authenticated_user,
       on_mount: [{NerveWeb.UserAuth, :ensure_authenticated}] do
       live "/", DashboardLive, :index
+      live "/operations", OperationsLive, :index
       live "/onboarding", OnboardingLive, :new
       live "/queue", ActionQueueLive, :index
+      live "/linkedin", LinkedInAccountsLive, :index
       live "/log", EventLogLive, :index
       live "/approvals", ApprovalQueueLive, :index
       live "/approvals/:id", ApprovalDraftLive, :show

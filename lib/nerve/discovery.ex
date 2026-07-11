@@ -59,13 +59,10 @@ defmodule Nerve.Discovery do
     end
   end
 
-  # --- Harvest across the ICP's signal sources (signal-based first) ----------
-  defp harvest(_tenant, %ICP{} = icp, budget, dry_run) do
-    session = icp.sourcing_session_id || "sourcing-#{icp.tenant_id}"
-    proxy = sourcing_proxy_url()
+  @doc "Returns the concrete sourcing jobs Discovery will run for an ICP."
+  @spec source_jobs(ICP.t()) :: [{String.t(), map()}]
+  def source_jobs(%ICP{} = icp) do
     sig = icp.signals || %{}
-
-    per_source = max(1, div(budget, 3))
 
     post_cands =
       for url <- list(sig["post_urls"]),
@@ -75,9 +72,18 @@ defmodule Nerve.Discovery do
       for url <- list(sig["account_urls"]),
           do: {"account_activity", %{"account_url" => url, "max_posts" => 5}}
 
-    search_cands = search_jobs(sig, icp.targeting)
+    post_cands ++ acct_cands ++ search_jobs(sig, icp.targeting)
+  end
 
-    (post_cands ++ acct_cands ++ search_cands)
+  # --- Harvest across the ICP's signal sources (signal-based first) ----------
+  defp harvest(_tenant, %ICP{} = icp, budget, dry_run) do
+    session = icp.sourcing_session_id || "sourcing-#{icp.tenant_id}"
+    proxy = sourcing_proxy_url()
+
+    per_source = max(1, div(budget, 3))
+
+    icp
+    |> source_jobs()
     |> Enum.flat_map(fn {method, params} ->
       case Client.discover(method, session, proxy, params, per_source, dry_run) do
         {:ok, %{"candidates" => cands}} ->
@@ -134,19 +140,22 @@ defmodule Nerve.Discovery do
 
     fit_features =
       case LLM.classify_fit(profile, icp.targeting || %{}) do
-        {:ok, ff} -> Map.merge(ff, signal_features(candidate["signal"]))
-        {:error, _} -> signal_features(candidate["signal"])
+        {:ok, ff} -> Map.merge(targeting_features(candidate, icp.targeting || %{}), ff)
+        {:error, _} -> targeting_features(candidate, icp.targeting || %{})
       end
+      |> Map.merge(signal_features(candidate["signal"]))
       |> Map.merge(discovery)
 
-    attrs = %{
-      full_name: candidate["full_name"],
-      linkedin_url: candidate["linkedin_url"],
-      company_name: candidate["company"],
-      title: candidate["title"],
-      fit_features: fit_features,
-      source_payload: discovery
-    }
+    attrs =
+      %{
+        full_name: candidate["full_name"],
+        linkedin_url: candidate["linkedin_url"],
+        company_name: candidate["company"],
+        title: candidate["title"],
+        fit_features: fit_features,
+        source_payload: discovery
+      }
+      |> Map.merge(engagement_post_attrs(candidate, discovery))
 
     case Prospects.import_suspect(tenant, attrs) do
       {:ok, prospect} ->
@@ -164,6 +173,55 @@ defmodule Nerve.Discovery do
 
   defp signal_features(_), do: %{"activity_level" => 1, "intent_signals" => 0.3}
 
+  defp targeting_features(candidate, targeting) do
+    %{
+      "role_match" => match_any?(candidate["title"], targeting["titles"]),
+      "company_size_in_band" => if(list(targeting["company_size_bands"]) == [], do: 1, else: 0.5),
+      "industry_match" => match_any?(candidate["headline"], targeting["industries"]),
+      "geo_lang_match" => match_any?(candidate["location"], targeting["geos"]),
+      "seniority" => seniority(candidate["title"])
+    }
+  end
+
+  defp match_any?(value, needles) do
+    needles = list(needles)
+    value = value |> to_string() |> String.downcase()
+
+    cond do
+      needles == [] ->
+        1
+
+      Enum.any?(needles, fn needle ->
+        String.contains?(value, String.downcase(to_string(needle)))
+      end) ->
+        1
+
+      true ->
+        0
+    end
+  end
+
+  defp seniority(title) do
+    title = title |> to_string() |> String.downcase()
+
+    cond do
+      String.contains?(title, ["chief", "ceo", "cto", "cmo", "cfo", "founder", "owner"]) ->
+        "c_level"
+
+      String.contains?(title, ["vp", "vice president"]) ->
+        "vp"
+
+      String.contains?(title, ["head", "director"]) ->
+        "director"
+
+      String.contains?(title, ["manager", "lead"]) ->
+        "manager"
+
+      true ->
+        "ic"
+    end
+  end
+
   defp discovery_context(candidate) do
     signal = candidate["signal"] || %{}
     source_method = candidate["source_method"]
@@ -174,8 +232,43 @@ defmodule Nerve.Discovery do
       "source" => "linkedin_signal",
       "signal_type" => signal_type,
       "source_band" => source_band,
-      "discovery_reason" => discovery_reason(signal_type, source_band)
+      "discovery_reason" => discovery_reason(signal_type, source_band),
+      "signal_source_url" => signal["source_url"]
     }
+  end
+
+  defp engagement_post_attrs(candidate, discovery) do
+    source_url = get_in(candidate, ["signal", "source_url"])
+
+    if is_binary(source_url) and post_url?(source_url) do
+      %{
+        engagement_post_url: source_url,
+        engagement_post_source:
+          Enum.join(
+            [
+              discovery["source_band"],
+              discovery["signal_type"],
+              discovery["discovery_reason"]
+            ],
+            ":"
+          ),
+        engagement_post_observed_at: DateTime.utc_now()
+      }
+    else
+      %{}
+    end
+  end
+
+  defp post_url?(url) do
+    uri = URI.parse(url)
+
+    uri.scheme in ["http", "https"] and
+      is_binary(uri.host) and
+      String.ends_with?(String.downcase(uri.host), "linkedin.com") and
+      is_binary(uri.path) and
+      (String.contains?(uri.path, "/posts/") or
+         String.contains?(uri.path, "/feed/update/") or
+         String.contains?(uri.path, "activity-"))
   end
 
   defp signal_type(type, _method) when type in ["commented", "reacted", "posted"], do: type

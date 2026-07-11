@@ -105,3 +105,21 @@ if config_env() == :prod do
     comment_model: System.get_env("LLM_COMMENT_MODEL") || "claude-haiku-4-5",
     message_model: System.get_env("LLM_MESSAGE_MODEL") || "claude-opus-4-8"
 end
+
+if config_env() != :test do
+  crm_provider = System.get_env("CRM_PROVIDER") || "mock"
+
+  crm_adapter =
+    case crm_provider do
+      "hubspot" -> Nerve.CRM.HubSpotAdapter
+      _ -> Nerve.CRM.MockAdapter
+    end
+
+  config :nerve, Nerve.CRM,
+    provider: crm_provider,
+    adapter: crm_adapter,
+    hubspot: [
+      api_base: System.get_env("HUBSPOT_API_BASE") || "https://api.hubapi.com",
+      api_token: System.get_env("HUBSPOT_API_TOKEN")
+    ]
+end

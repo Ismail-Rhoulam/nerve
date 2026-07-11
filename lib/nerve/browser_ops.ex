@@ -10,13 +10,21 @@ defmodule Nerve.BrowserOps do
     * exposes the two shift-manager telemetry numbers (queue depth, slot utilization).
   """
   use Boundary,
-    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Events, Nerve.Prospects],
+    deps: [
+      Nerve,
+      Nerve.Repo,
+      Nerve.Tenancy,
+      Nerve.Events,
+      Nerve.Prospects,
+      Nerve.LinkedInAccounts
+    ],
     exports: []
 
-  alias Nerve.Events
+  alias Nerve.{Events, LinkedInAccounts, Repo, Tenancy}
+  alias Nerve.LinkedInAccounts.Account
   alias Nerve.Tenancy.Tenant
   alias Nerve.Prospects.Prospect
-  alias Nerve.BrowserOps.{Client, ProxyControl}
+  alias Nerve.BrowserOps.{ActionAttempt, Assignment, Client, ProxyControl}
 
   # Action → its catalog-valid OUTBOUND event (profile_view has no catalog event).
   # Comments and messages are deliberately ABSENT: `comment_posted` / `message_sent`
@@ -38,21 +46,40 @@ defmodule Nerve.BrowserOps do
           {:ok, :done} | {:error, term()}
   def dispatch(%Tenant{} = tenant, %Prospect{} = prospect, action, params \\ %{}, opts \\ []) do
     action = to_string(action)
-    proxy_url = ProxyControl.endpoint_for(tenant)
     dry_run = Keyword.get(opts, :dry_run, false)
+    params = stringify(params)
 
-    case Client.execute(action, tenant.id, stringify(params), proxy_url, dry_run) do
-      {:ok, %{"ok" => true, "session_health" => "ok"}} ->
-        ProxyControl.meter(tenant)
-        emit_action_event(tenant, prospect, action)
-        {:ok, :done}
+    with {:ok, account} <- account_for(tenant, opts) do
+      case ProxyControl.endpoint_for(tenant, account) do
+        {:ok, proxy_url} ->
+          dispatch_with_proxy(tenant, account, prospect, action, params, proxy_url, dry_run)
 
-      {:ok, %{"ok" => false, "reauth_required" => true} = body} ->
-        {:error, {:reauth_required, body["session_health"]}}
+        {:error, reason} when reason in [:proxy_not_configured, :proxy_not_active] ->
+          pause_account(tenant, account, reason)
+          {:error, {:account_paused, reason}}
 
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
+  end
+
+  @doc "Assigns the account's dedicated proxy endpoint. Used by onboarding/tests."
+  @spec provision_account_proxy(Tenant.t(), Account.t(), String.t(), String.t() | nil) ::
+          {:ok, Nerve.BrowserOps.Assignment.t()} | {:error, Ecto.Changeset.t()}
+  def provision_account_proxy(
+        %Tenant{} = tenant,
+        %Account{} = account,
+        proxy_url,
+        provider_ref \\ nil
+      ) do
+    ProxyControl.provision(tenant, account, proxy_url, provider_ref)
+  end
+
+  @doc "Returns the dedicated proxy assignment for a LinkedIn account, when configured."
+  @spec proxy_assignment_for(Tenant.t(), Account.t()) :: Assignment.t() | nil
+  def proxy_assignment_for(%Tenant{} = tenant, %Account{} = account) do
+    ProxyControl.assignment_for(tenant, account)
   end
 
   @doc "Periodic measurement: polls the pool and emits the queue-depth/utilization telemetry."
@@ -85,6 +112,90 @@ defmodule Nerve.BrowserOps do
         })
     end
   end
+
+  defp account_for(%Tenant{} = tenant, opts) do
+    case Keyword.get(opts, :linkedin_account) do
+      %Account{} = account -> {:ok, account}
+      nil -> LinkedInAccounts.default(tenant)
+    end
+  end
+
+  defp dispatch_with_proxy(
+         %Tenant{} = tenant,
+         %Account{} = account,
+         %Prospect{} = prospect,
+         action,
+         params,
+         proxy_url,
+         dry_run
+       ) do
+    with {:ok, attempt} <- create_attempt(tenant, account, prospect, action, params) do
+      case Client.execute(action, account.id, params, proxy_url, dry_run, attempt.id) do
+        {:ok, %{"ok" => true, "session_health" => "ok"}} ->
+          mark_attempt(tenant, attempt, "done", %{})
+          ProxyControl.meter(tenant, account)
+          emit_action_event(tenant, prospect, action)
+          {:ok, :done}
+
+        {:ok, %{"ok" => false, "reauth_required" => true} = body} ->
+          mark_attempt(tenant, attempt, "failed_safe", body)
+          {:error, {:reauth_required, body["session_health"]}}
+
+        {:error, {:action_failed, %{"outcome" => "outcome_unknown"} = body}} ->
+          mark_attempt(tenant, attempt, "outcome_unknown", body)
+          {:error, {:outcome_unknown, body}}
+
+        {:error, {:action_failed, body}} ->
+          mark_attempt(tenant, attempt, "failed_safe", body)
+          {:error, {:failed_safe, body}}
+
+        {:error, reason} ->
+          mark_attempt(tenant, attempt, "outcome_unknown", %{"reason" => inspect(reason)})
+          {:error, {:outcome_unknown, reason}}
+      end
+    end
+  end
+
+  defp pause_account(%Tenant{} = tenant, %Account{} = account, reason) do
+    LinkedInAccounts.pause(tenant, account, reason, "unknown")
+  end
+
+  defp create_attempt(
+         %Tenant{} = tenant,
+         %Account{} = account,
+         %Prospect{} = prospect,
+         action,
+         params
+       ) do
+    Tenancy.with_tenant(tenant, fn ->
+      %ActionAttempt{}
+      |> ActionAttempt.create_changeset(%{
+        tenant_id: tenant.id,
+        linkedin_account_id: account.id,
+        prospect_id: prospect.id,
+        action: action,
+        status: "pending",
+        request_params: params
+      })
+      |> Repo.insert()
+    end)
+  end
+
+  defp mark_attempt(%Tenant{} = tenant, %ActionAttempt{} = attempt, status, response) do
+    Tenancy.with_tenant(tenant, fn ->
+      attempt
+      |> ActionAttempt.status_changeset(%{
+        status: status,
+        response: response || %{},
+        error: attempt_error(response)
+      })
+      |> Repo.update()
+    end)
+  end
+
+  defp attempt_error(%{"error" => error}) when is_binary(error), do: error
+  defp attempt_error(%{"reason" => reason}) when is_binary(reason), do: reason
+  defp attempt_error(_response), do: nil
 
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 end

@@ -27,4 +27,35 @@ defmodule Nerve.TenancyTest do
     assert Tenancy.tenant_ref(tenant) != tenant.id
     assert Tenancy.tenant_ref(tenant) == Nerve.Crypto.tenant_ref(tenant.id)
   end
+
+  test "update_crm_settings persists workspace CRM settings without overwriting blank tokens" do
+    tenant = tenant_fixture()
+
+    assert {:ok, tenant} =
+             Tenancy.update_crm_settings(tenant, %{
+               provider: "hubspot",
+               api_base: "https://api.hubapi.test",
+               api_token: "workspace-token"
+             })
+
+    assert tenant.crm_provider == "hubspot"
+    assert tenant.crm_api_base == "https://api.hubapi.test"
+    assert tenant.crm_api_token == "workspace-token"
+    assert tenant.crm_configured_at
+
+    assert {:ok, tenant} =
+             Tenancy.update_crm_settings(tenant, %{
+               provider: "hubspot",
+               api_base: "https://api2.hubapi.test",
+               api_token: ""
+             })
+
+    assert tenant.crm_api_base == "https://api2.hubapi.test"
+    assert tenant.crm_api_token == "workspace-token"
+
+    assert {:ok, tenant} = Tenancy.update_crm_settings(tenant, %{provider: "mock"})
+    assert tenant.crm_provider == "mock"
+    assert tenant.crm_api_base == nil
+    assert tenant.crm_api_token == nil
+  end
 end

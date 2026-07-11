@@ -38,6 +38,7 @@ defmodule Nerve.Workflows do
   @warmth_recheck_seconds 6 * 3600
   @terminal_stages ~w(done sql frozen)
   @replaceable_job_states ~w(scheduled available retryable suspended)
+  @pending_job_states ~w(scheduled available retryable suspended)
 
   # --- Lifecycle -------------------------------------------------------------
 
@@ -66,7 +67,13 @@ defmodule Nerve.Workflows do
   """
   @spec start_from_queue(Tenant.t(), Prospect.t()) ::
           {:ok, State.t()}
-          | {:error, :not_startable | :workflow_paused | :workflow_terminal | term()}
+          | {:error,
+             :not_startable
+             | :workflow_paused
+             | :workflow_terminal
+             | :daily_cap
+             | :weekly_cap
+             | term()}
   def start_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
     case Prospects.priority_entry(prospect) do
       %{category: category} when category in [:low_fit, :paused_or_done] ->
@@ -194,23 +201,25 @@ defmodule Nerve.Workflows do
       %State{} = state ->
         pause_reason = state.paused_reason || "operator_pause"
 
-        workflow_transaction(tenant, fn ->
-          updated =
-            update_state!(state, %{
-              paused: false,
-              paused_reason: nil,
-              next_action_at: DateTime.utc_now()
+        with :ok <- workflow_action_allowed?(tenant, state) do
+          workflow_transaction(tenant, fn ->
+            updated =
+              update_state!(state, %{
+                paused: false,
+                paused_reason: nil,
+                next_action_at: DateTime.utc_now()
+              })
+
+            append_workflow_event!(tenant, prospect, updated, "workflow_resumed", %{
+              "source" => "operator_queue",
+              "workflow_status" => "running",
+              "pause_reason" => pause_reason
             })
 
-          append_workflow_event!(tenant, prospect, updated, "workflow_resumed", %{
-            "source" => "operator_queue",
-            "workflow_status" => "running",
-            "pause_reason" => pause_reason
-          })
-
-          replace_next!(tenant.id, prospect.id, 0)
-          updated
-        end)
+            replace_next!(tenant.id, prospect.id, 0)
+            updated
+          end)
+        end
     end
   end
 
@@ -293,7 +302,8 @@ defmodule Nerve.Workflows do
   defp do_start_from_queue(%Tenant{} = tenant, %Prospect{} = prospect) do
     case get_state(tenant, prospect.id) do
       nil ->
-        with {:ok, _pid} <- start_prospect(tenant, prospect),
+        with :ok <- Scheduler.action_allowed?(tenant.id, :follow),
+             {:ok, _pid} <- start_prospect(tenant, prospect),
              %State{} = state <- get_state(tenant, prospect.id) do
           workflow_transaction(tenant, fn ->
             updated = update_state!(state, %{next_action_at: DateTime.utc_now()})
@@ -403,6 +413,19 @@ defmodule Nerve.Workflows do
     end
   end
 
+  defp workflow_action_allowed?(%Tenant{} = tenant, %State{} = state) do
+    case quota_action_for_stage(state.stage) do
+      nil -> :ok
+      action -> Scheduler.action_allowed?(tenant.id, action)
+    end
+  end
+
+  defp quota_action_for_stage("follow"), do: :follow
+  defp quota_action_for_stage("like"), do: :like
+  defp quota_action_for_stage("connect"), do: :connection_request
+  defp quota_action_for_stage("outreach_send"), do: :message
+  defp quota_action_for_stage(_stage), do: nil
+
   defp replace_next!(tenant_id, prospect_id, delay_seconds) do
     delete_pending_workflow_jobs!(prospect_id)
     enqueue_next!(tenant_id, prospect_id, delay_seconds)
@@ -432,6 +455,42 @@ defmodule Nerve.Workflows do
     end
   end
 
+  defp schedule_next!(tenant_id, prospect_id, delay_seconds) do
+    case schedule_next(tenant_id, prospect_id, delay_seconds) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp schedule_next(tenant_id, prospect_id, delay_seconds) do
+    case enqueue_next(tenant_id, prospect_id, delay_seconds) do
+      {:ok, %{conflict?: false}} ->
+        :ok
+
+      {:ok, %{conflict?: true}} ->
+        if pending_workflow_job_exists?(prospect_id),
+          do: :ok,
+          else: {:error, :workflow_job_conflict}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp pending_workflow_job_exists?(prospect_id) do
+    query =
+      Oban.Job.query(
+        worker: ActionWorker,
+        args: %{prospect_id: prospect_id},
+        state: @pending_job_states
+      )
+
+    Repo.exists?(query)
+  end
+
+  defp tx_result({:ok, result}), do: result
+  defp tx_result({:error, reason}), do: {:error, reason}
+
   # --- The driver (called by the ActionWorker at execution time) ------------
 
   @doc """
@@ -452,12 +511,15 @@ defmodule Nerve.Workflows do
         do_action(tenant, prospect, state, action, next_stage)
 
       {:wait, seconds} ->
-        update_state(tenant, state, %{
-          next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
-        })
+        workflow_transaction(tenant, fn ->
+          update_state!(state, %{
+            next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+          })
 
-        enqueue_next(tenant.id, prospect.id, seconds)
-        :ok
+          schedule_next!(tenant.id, prospect.id, seconds)
+          :ok
+        end)
+        |> tx_result()
 
       {:draft_and_pause, :message} ->
         with {:ok, draft} <- Pilot.draft_message(tenant, prospect) do
@@ -541,9 +603,12 @@ defmodule Nerve.Workflows do
 
   # A pure stage advance with no browser action (wait_warmth → outreach).
   defp do_action(tenant, _prospect, state, :__advance__, next_stage) do
-    update_state(tenant, state, %{stage: next_stage, next_action_at: DateTime.utc_now()})
-    enqueue_next(tenant.id, state.prospect_id, 0)
-    :ok
+    workflow_transaction(tenant, fn ->
+      update_state!(state, %{stage: next_stage, next_action_at: DateTime.utc_now()})
+      schedule_next!(tenant.id, state.prospect_id, 0)
+      :ok
+    end)
+    |> tx_result()
   end
 
   defp do_action(tenant, prospect, state, action, next_stage) do
@@ -552,11 +617,21 @@ defmodule Nerve.Workflows do
       case BrowserOps.dispatch(tenant, prospect, action, params) do
         {:ok, :done} ->
           after_action(tenant, prospect, state, action, next_stage)
-          :ok
 
         {:error, {:reauth_required, _health}} ->
           update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
           {:cancel, "session needs re-auth — paused for ops"}
+
+        {:error, {:outcome_unknown, _reason}} ->
+          update_state(tenant, state, %{
+            paused: true,
+            paused_reason: "action_outcome_unknown"
+          })
+
+          {:cancel, "action outcome unknown - paused for reconciliation"}
+
+        {:error, {:failed_safe, _reason}} ->
+          {:error, :dispatch_failed_safe}
 
         {:error, _reason} ->
           {:error, :dispatch_failed}
@@ -567,12 +642,24 @@ defmodule Nerve.Workflows do
         # window so it resumes tomorrow (never fire late).
         seconds = seconds_to_tomorrow()
 
-        update_state(tenant, state, %{
-          next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
-        })
+        case workflow_transaction(tenant, fn ->
+               update_state!(state, %{
+                 next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+               })
 
-        enqueue_next(tenant.id, prospect.id, seconds)
-        {:cancel, "#{cap} — rescheduled to next window"}
+               schedule_next!(tenant.id, prospect.id, seconds)
+               :ok
+             end)
+             |> tx_result() do
+          :ok ->
+            {:cancel, "#{cap} — rescheduled to next window"}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      {:error, :missing_like_post} ->
+        skip_action(tenant, prospect, state, action, next_stage)
 
       {:error, :message_draft_not_approved} ->
         update_state(tenant, state, %{paused: true, paused_reason: "awaiting_message_approval"})
@@ -594,6 +681,13 @@ defmodule Nerve.Workflows do
   defp dispatch_params(_tenant, _prospect, _state, :message),
     do: {:error, :message_draft_not_approved}
 
+  defp dispatch_params(_tenant, prospect, _state, :like) do
+    case clean_url(prospect.engagement_post_url) do
+      nil -> {:error, :missing_like_post}
+      post_url -> {:ok, %{profile_url: prospect.linkedin_url, post_url: post_url}}
+    end
+  end
+
   defp dispatch_params(_tenant, prospect, _state, _action),
     do: {:ok, %{profile_url: prospect.linkedin_url}}
 
@@ -613,19 +707,54 @@ defmodule Nerve.Workflows do
       end
 
       update_state(tenant, state, %{stage: "done", pending_draft_id: nil})
+      :ok
     else
       seconds = cadence_seconds()
 
-      update_state(tenant, state, %{
-        stage: next_stage,
-        next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
-      })
+      workflow_transaction(tenant, fn ->
+        update_state!(state, %{
+          stage: next_stage,
+          next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+        })
 
-      enqueue_next(tenant.id, prospect.id, seconds)
+        schedule_next!(tenant.id, prospect.id, seconds)
+        :ok
+      end)
+      |> tx_result()
     end
   end
 
   # 3–5 days, randomized (.docs/04 §3: max 1 action / prospect / 3–5 days).
+  defp skip_action(tenant, prospect, state, :like, next_stage) do
+    seconds = cadence_seconds()
+
+    workflow_transaction(tenant, fn ->
+      update_state!(state, %{
+        stage: next_stage,
+        next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+      })
+
+      schedule_next!(tenant.id, prospect.id, seconds)
+      :ok
+    end)
+    |> tx_result()
+    |> case do
+      :ok -> {:cancel, "no provenance-backed post for like - skipped"}
+      other -> other
+    end
+  end
+
+  defp clean_url(url) when is_binary(url) do
+    url
+    |> String.trim()
+    |> case do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp clean_url(_url), do: nil
+
   defp cadence_seconds, do: Enum.random(@cadence_min_days..@cadence_max_days) * 86_400
 
   defp seconds_to_tomorrow, do: 12 * 3600 + Enum.random(0..21_600)

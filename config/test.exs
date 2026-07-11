@@ -38,6 +38,7 @@ config :nerve, Nerve.PIIGate, req_options: [plug: {Req.Test, Nerve.PIIGate}]
 config :nerve, Nerve.Scoring.Client, req_options: [plug: {Req.Test, Nerve.Scoring.Client}]
 config :nerve, Nerve.BrowserOps, req_options: [plug: {Req.Test, Nerve.BrowserOps}]
 config :nerve, Nerve.Discovery.Client, req_options: [plug: {Req.Test, Nerve.Discovery.Client}]
+config :nerve, Nerve.CRM.HubSpotAdapter, req_options: [plug: {Req.Test, Nerve.CRM.HubSpotAdapter}]
 
 # Fixed crypto material so HMAC refs are deterministic in tests.
 config :nerve, Nerve.Crypto,

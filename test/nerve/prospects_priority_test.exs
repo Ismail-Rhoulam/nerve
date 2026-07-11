@@ -34,6 +34,10 @@ defmodule Nerve.ProspectsPriorityTest do
 
     assert hd(entries).next_action == "Draft outreach message"
     assert hd(entries).reason =~ "Fit 82 and Warmth 55 crossed"
+    assert hd(entries).decision.action_level == :act_now
+    assert hd(entries).decision.summary =~ "Ready"
+    assert "Priority ICP fit" in hd(entries).decision.fit_reasons
+    assert "Connection live" in hd(entries).decision.warmth_reasons
   end
 
   test "priority_queue can hide low-Fit and terminal prospects for the action surface", %{
@@ -49,14 +53,82 @@ defmodule Nerve.ProspectsPriorityTest do
     assert Enum.map(entries, & &1.category) == [:ready_for_outreach]
   end
 
-  defp prospect(tenant, name, fit, warmth, lifecycle_attrs \\ %{}) do
+  test "priority_queue supports operator search filters and alternate sorting", %{tenant: tenant} do
+    maya =
+      prospect(
+        tenant,
+        "Maya Revenue",
+        92,
+        65,
+        %{connected: true, status: "warm"},
+        %{
+          company_name: "Pipeline Labs",
+          title: "Revenue Operations Director",
+          fit_features: %{"source_band" => "linkedin_post", "signal_type" => "budget_comment"}
+        }
+      )
+
+    omar =
+      prospect(
+        tenant,
+        "Omar Finance",
+        68,
+        82,
+        %{connected: true, status: "qualified"},
+        %{
+          company_name: "Ledgerly",
+          fit_features: %{"source_band" => "competitor_comment"}
+        }
+      )
+
+    prospect(
+      tenant,
+      "Iris Low",
+      38,
+      45,
+      %{connected: true, status: "warm"},
+      %{
+        company_name: "Pipeline Labs",
+        fit_features: %{"source_band" => "linkedin_post"}
+      }
+    )
+
+    assert [entry] =
+             Prospects.priority_queue(tenant,
+               query: "pipeline",
+               status: "warm",
+               fit_band: "priority",
+               source_band: "linkedin_post"
+             )
+
+    assert entry.prospect.id == maya.id
+
+    entries = Prospects.priority_queue(tenant, sort: "warmth")
+    assert hd(entries).prospect.id == omar.id
+  end
+
+  defp prospect(tenant, name, fit, warmth, lifecycle_attrs \\ %{}, import_attrs \\ %{}) do
+    default_features = %{
+      "seniority" => "director",
+      "signal_type" => "pricing_post_engagement",
+      "source_band" => "topic_thread",
+      "discovery_reason" => "growth_stack_research"
+    }
+
+    fit_features = Map.merge(default_features, Map.get(import_attrs, :fit_features, %{}))
+
     {:ok, prospect} =
-      Prospects.import_suspect(tenant, %{
-        full_name: name,
-        linkedin_url: "https://www.linkedin.com/in/#{System.unique_integer([:positive])}",
-        title: "Growth Lead",
-        company_name: "Acme"
-      })
+      Prospects.import_suspect(
+        tenant,
+        %{
+          full_name: name,
+          linkedin_url: "https://www.linkedin.com/in/#{System.unique_integer([:positive])}",
+          title: Map.get(import_attrs, :title, "Growth Lead"),
+          company_name: Map.get(import_attrs, :company_name, "Acme"),
+          fit_features: fit_features
+        }
+        |> Map.merge(Map.drop(import_attrs, [:fit_features]))
+      )
 
     {:ok, prospect} =
       Prospects.apply_scores(tenant, prospect, %{

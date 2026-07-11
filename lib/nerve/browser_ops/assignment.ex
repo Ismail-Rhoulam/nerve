@@ -1,10 +1,11 @@
 defmodule Nerve.BrowserOps.Assignment do
-  @moduledoc "Per-tenant proxy assignment (private to BrowserOps). Endpoint encrypted at rest."
+  @moduledoc "Per-LinkedIn-account proxy assignment (private to BrowserOps). Endpoint encrypted at rest."
   use Ecto.Schema
   import Ecto.Changeset
 
-  @primary_key {:tenant_id, :binary_id, autogenerate: false}
+  @primary_key {:linkedin_account_id, :binary_id, autogenerate: false}
   schema "proxy_assignments" do
+    field :tenant_id, :binary_id
     field :proxy_url, Nerve.EncryptedBinary, redact: true
     field :provider_ref, :string
     field :status, :string, default: "active"
@@ -15,8 +16,16 @@ defmodule Nerve.BrowserOps.Assignment do
 
   def changeset(assignment, attrs) do
     assignment
-    |> cast(attrs, [:tenant_id, :proxy_url, :provider_ref, :status, :request_count, :last_used_at])
-    |> validate_required([:tenant_id, :proxy_url])
+    |> cast(attrs, [
+      :linkedin_account_id,
+      :tenant_id,
+      :proxy_url,
+      :provider_ref,
+      :status,
+      :request_count,
+      :last_used_at
+    ])
+    |> validate_required([:linkedin_account_id, :tenant_id, :proxy_url])
     |> validate_inclusion(:status, ~w(active provisioning failed))
   end
 end

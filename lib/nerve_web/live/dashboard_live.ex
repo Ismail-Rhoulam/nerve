@@ -2,13 +2,19 @@ defmodule NerveWeb.DashboardLive do
   @moduledoc "Pilot dashboard: the Day-14 success-bar funnel from the real event log."
   use NerveWeb, :live_view
 
-  alias Nerve.Pilot
+  alias Nerve.{Pilot, Scheduler}
 
   @impl true
   def mount(_params, _session, socket) do
     tenant = socket.assigns.current_tenant
     since = DateTime.add(DateTime.utc_now(), -30 * 86_400, :second)
-    {:ok, assign(socket, metrics: Pilot.funnel_metrics(tenant, since), page_title: "Dashboard")}
+
+    {:ok,
+     assign(socket,
+       metrics: Pilot.funnel_metrics(tenant, since),
+       quota: Scheduler.quota_status(tenant.id),
+       page_title: "Dashboard"
+     )}
   end
 
   @impl true
@@ -19,7 +25,7 @@ defmodule NerveWeb.DashboardLive do
       <:subtitle>{@current_tenant.name} - last 30 days from the real event funnel</:subtitle>
     </.header>
 
-    <section class="mb-5 grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+    <section class="mb-5 grid gap-4 xl:grid-cols-[1.35fr_1fr_1fr]">
       <div class="nerve-panel p-5">
         <p class="nerve-kicker">Pilot health</p>
 
@@ -40,6 +46,25 @@ defmodule NerveWeb.DashboardLive do
             tone={if @metrics.account_warnings == 0, do: "good", else: "danger"}
           />
         </div>
+      </div>
+
+      <div class="nerve-panel p-5">
+        <p class="nerve-kicker">LinkedIn safety</p>
+
+        <div class="mt-3 grid gap-3">
+          <.status_fact
+            label="Daily actions left"
+            value={"#{@quota.daily_remaining}/#{@quota.daily_cap}"}
+            tone={quota_tone(@quota.status)}
+          />
+          <.status_fact
+            label="Weekly connections left"
+            value={"#{@quota.weekly_connection_remaining}/#{@quota.weekly_connection_cap}"}
+            tone={quota_tone(@quota.status)}
+          />
+        </div>
+
+        <p class="mt-3 text-sm font-medium text-zinc-700">{@quota.status_label}</p>
       </div>
 
       <div class="nerve-panel p-5">
@@ -147,4 +172,8 @@ defmodule NerveWeb.DashboardLive do
   defp tone_class("good"), do: "text-emerald-700"
   defp tone_class("watch"), do: "text-amber-700"
   defp tone_class("danger"), do: "text-rose-700"
+
+  defp quota_tone(:blocked), do: "danger"
+  defp quota_tone(:watch), do: "watch"
+  defp quota_tone(_status), do: "good"
 end

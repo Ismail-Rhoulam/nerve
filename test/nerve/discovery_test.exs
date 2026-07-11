@@ -64,6 +64,9 @@ defmodule Nerve.DiscoveryTest do
     assert prospect.fit_features["signal_type"] == "commented"
     assert prospect.fit_features["source_band"] == "post"
     assert prospect.fit_features["discovery_reason"] == "commented_on_seed_post"
+    assert prospect.engagement_post_url == "https://www.linkedin.com/posts/abc"
+    assert prospect.engagement_post_source == "post:commented:commented_on_seed_post"
+    assert prospect.engagement_post_observed_at
 
     history = Events.history(prospect.prospect_ref, limit: 10)
     imported = Enum.find(history, &(&1.event_type == "suspect_imported"))
@@ -77,6 +80,11 @@ defmodule Nerve.DiscoveryTest do
     assert scored.payload["signal_type"] == "commented"
     assert scored.payload["source_band"] == "post"
     assert scored.payload["discovery_reason"] == "commented_on_seed_post"
+  end
+
+  test "source_jobs turns ICP sources into concrete worker jobs", %{icp: icp} do
+    assert [{"post_engagers", %{"post_url" => "https://www.linkedin.com/posts/abc"}}] =
+             Discovery.source_jobs(icp)
   end
 
   test "dedups already-discovered prospects on a second run", %{tenant: t, icp: icp} do

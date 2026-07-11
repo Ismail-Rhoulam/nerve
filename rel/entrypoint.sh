@@ -1,6 +1,5 @@
 #!/bin/sh
-# Release entrypoint. On `start`, migrations run as the OWNER role (DDL), then the
-# long-running app boots as nerve_app — which can never bypass RLS (.docs/03).
+# Release entrypoint. Migrations run as owner; the app runs as nerve_app.
 set -e
 
 if [ "$1" = "start" ]; then

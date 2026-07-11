@@ -2,7 +2,7 @@ defmodule NerveWeb.ApprovalDraftLive do
   @moduledoc "Detailed human review surface for a single outreach draft."
   use NerveWeb, :live_view
 
-  alias Nerve.{Outreach, Workflows}
+  alias Nerve.{Accounts, Events, Outreach, Prospects, Workflows}
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -15,7 +15,9 @@ defmodule NerveWeb.ApprovalDraftLive do
      socket
      |> assign(page_title: "Review draft")
      |> assign(:review, review)
-     |> assign(:draft_body, review.draft.body)}
+     |> assign(:draft_body, review.draft.body)
+     |> assign(:can_review_drafts, Accounts.can?(socket.assigns.current_user, :review_drafts))
+     |> assign_review_context(review)}
   end
 
   @impl true
@@ -27,6 +29,17 @@ defmodule NerveWeb.ApprovalDraftLive do
      |> push_navigate(to: ~p"/approvals")}
   end
 
+  def handle_info({:draft_updated, draft}, %{assigns: %{review: %{id: id}}} = socket)
+      when draft.id == id do
+    review = Outreach.get_review!(socket.assigns.current_tenant, draft.id)
+
+    {:noreply,
+     socket
+     |> assign(:review, review)
+     |> assign(:draft_body, draft.body)
+     |> assign_review_context(review)}
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl true
@@ -34,7 +47,75 @@ defmodule NerveWeb.ApprovalDraftLive do
     {:noreply, assign(socket, :draft_body, body)}
   end
 
+  def handle_event(
+        "submit_draft",
+        %{"intent" => "save", "draft_id" => id, "body" => body},
+        socket
+      ) do
+    with :ok <- authorize(socket, :review_drafts) do
+      save_draft(socket, id, body)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  def handle_event("submit_draft", %{"draft_id" => id, "body" => body}, socket) do
+    approve_draft(socket, id, body)
+  end
+
   def handle_event("approve", %{"draft_id" => id, "body" => body}, socket) do
+    approve_draft(socket, id, body)
+  end
+
+  def handle_event("reject", %{"id" => id}, socket) do
+    with :ok <- authorize(socket, :review_drafts) do
+      reject_draft(socket, id)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  defp save_draft(socket, id, body) do
+    case Outreach.update_draft_body(socket.assigns.current_tenant, id, %{"body" => body}) do
+      {:ok, draft} ->
+        review = Outreach.get_review!(socket.assigns.current_tenant, draft.id)
+
+        {:noreply,
+         socket
+         |> assign(:review, review)
+         |> assign(:draft_body, draft.body)
+         |> assign_review_context(review)
+         |> put_flash(:info, "Draft saved.")}
+
+      {:error, _changeset} ->
+        {:noreply, put_flash(socket, :error, "Could not save this draft.")}
+    end
+  end
+
+  defp reject_draft(socket, id) do
+    %{current_tenant: tenant, current_user: user} = socket.assigns
+
+    case Outreach.reject_draft(tenant, id, user.id) do
+      {:ok, _draft} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Draft rejected.")
+         |> push_navigate(to: ~p"/prospects/#{socket.assigns.review.prospect.id}")}
+
+      {:error, _changeset} ->
+        {:noreply, put_flash(socket, :error, "Could not reject this draft.")}
+    end
+  end
+
+  defp approve_draft(socket, id, body) do
+    with :ok <- authorize(socket, :review_drafts) do
+      do_approve_draft(socket, id, body)
+    else
+      {:error, :unauthorized} -> {:noreply, unauthorized(socket)}
+    end
+  end
+
+  defp do_approve_draft(socket, id, body) do
     %{current_tenant: tenant, current_user: user} = socket.assigns
 
     case Outreach.approve_draft(tenant, id, %{"body" => body}, user.id) do
@@ -44,25 +125,10 @@ defmodule NerveWeb.ApprovalDraftLive do
         {:noreply,
          socket
          |> put_flash(:info, approval_flash(draft))
-         |> push_navigate(to: ~p"/approvals")}
+         |> push_navigate(to: ~p"/prospects/#{draft.prospect_id}")}
 
       {:error, _changeset} ->
         {:noreply, put_flash(socket, :error, "Could not approve this draft.")}
-    end
-  end
-
-  def handle_event("reject", %{"id" => id}, socket) do
-    %{current_tenant: tenant, current_user: user} = socket.assigns
-
-    case Outreach.reject_draft(tenant, id, user.id) do
-      {:ok, _draft} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Draft rejected.")
-         |> push_navigate(to: ~p"/approvals")}
-
-      {:error, _changeset} ->
-        {:noreply, put_flash(socket, :error, "Could not reject this draft.")}
     end
   end
 
@@ -81,6 +147,13 @@ defmodule NerveWeb.ApprovalDraftLive do
           class="inline-flex min-h-9 items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50"
         >
           <.icon name="hero-arrow-left" class="size-4" /> Back
+        </.link>
+
+        <.link
+          navigate={~p"/prospects/#{@review.prospect.id}"}
+          class="inline-flex min-h-9 items-center gap-2 rounded-lg bg-zinc-950 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-zinc-800"
+        >
+          <.icon name="hero-user-circle" class="size-4" /> Prospect
         </.link>
       </:actions>
     </.header>
@@ -118,6 +191,30 @@ defmodule NerveWeb.ApprovalDraftLive do
           <.fact label="Connected" value={if @review.prospect.connected, do: "yes", else: "no"} />
         </div>
 
+        <div class="mt-5 rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class={action_level_class(@decision.action_level)}>
+              {action_level_label(@decision.action_level)}
+            </span>
+            <span class="text-sm font-semibold text-zinc-950">Decision</span>
+          </div>
+
+          <p class="mt-2 text-sm leading-6 text-zinc-700">{@decision.summary}</p>
+
+          <div class="mt-3 flex flex-wrap gap-1">
+            <span
+              :for={signal <- decision_signals(@decision)}
+              class="inline-flex rounded-md bg-white px-2 py-1 text-xs font-medium text-zinc-600 ring-1 ring-zinc-200"
+            >
+              {signal}
+            </span>
+          </div>
+
+          <p :if={first_risk(@decision)} class="mt-2 text-xs font-medium text-rose-700">
+            {first_risk(@decision)}
+          </p>
+        </div>
+
         <.link
           :if={@review.prospect.linkedin_url}
           href={@review.prospect.linkedin_url}
@@ -149,10 +246,19 @@ defmodule NerveWeb.ApprovalDraftLive do
         <form
           id={"approve-#{@review.draft.id}"}
           phx-change="edit"
-          phx-submit="approve"
+          phx-submit="submit_draft"
           class="p-4"
         >
-          <input type="hidden" name="draft_id" value={@review.draft.id} /> <textarea
+          <input type="hidden" name="draft_id" value={@review.draft.id} />
+          <input
+            id={"draft-intent-#{@review.draft.id}"}
+            type="text"
+            name="intent"
+            value="approve"
+            class="hidden"
+            tabindex="-1"
+            aria-hidden="true"
+          /> <textarea
             name="body"
             rows="14"
             class="min-h-80 w-full resize-y rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm leading-6 shadow-inner outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200"
@@ -161,10 +267,39 @@ defmodule NerveWeb.ApprovalDraftLive do
             {@review.draft.context_ref}
           </p>
 
+          <div
+            :if={approval_block_reason(@review.prospect)}
+            class="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700"
+          >
+            {approval_block_reason(@review.prospect)}
+          </div>
+
+          <div
+            :if={!@can_review_drafts}
+            class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800"
+          >
+            You can inspect this draft, but your role cannot save, approve, or reject it.
+          </div>
+
           <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-4">
+            <button
+              type="submit"
+              phx-click={JS.set_attribute({"value", "save"}, to: "#draft-intent-#{@review.draft.id}")}
+              disabled={String.trim(@draft_body) == "" or !@can_review_drafts}
+              class="inline-flex min-h-9 items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <.icon name="hero-document-check" class="size-4" /> Save draft
+            </button>
+
             <.button
               type="submit"
-              disabled={String.trim(@draft_body) == ""}
+              phx-click={
+                JS.set_attribute({"value", "approve"}, to: "#draft-intent-#{@review.draft.id}")
+              }
+              disabled={
+                String.trim(@draft_body) == "" or !approvable?(@review.prospect) or
+                  !@can_review_drafts
+              }
               phx-disable-with="Approving..."
             >
               <.icon name="hero-check" class="size-4" /> Approve
@@ -174,7 +309,12 @@ defmodule NerveWeb.ApprovalDraftLive do
               type="button"
               phx-click="reject"
               phx-value-id={@review.draft.id}
-              class="inline-flex min-h-9 items-center gap-2 rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-rose-500"
+              disabled={!@can_review_drafts}
+              class={[
+                "inline-flex min-h-9 items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold shadow-sm",
+                @can_review_drafts && "bg-rose-600 text-white hover:bg-rose-500",
+                !@can_review_drafts && "cursor-not-allowed bg-zinc-200 text-zinc-500"
+              ]}
             >
               <.icon name="hero-x-mark" class="size-4" /> Reject
             </button>
@@ -229,6 +369,29 @@ defmodule NerveWeb.ApprovalDraftLive do
             <.fact label="Kind" value={@review.draft.kind} />
             <.fact label="Generated" value={@review.draft.generated_by || "-"} />
             <.fact label="Created" value={format_time(@review.draft.inserted_at)} />
+          </div>
+        </section>
+
+        <section class="nerve-panel p-4 text-sm">
+          <p class="nerve-kicker">Recent signals</p>
+
+          <div class="mt-3 space-y-3">
+            <div
+              :for={event <- @recent_events}
+              class="rounded-lg bg-zinc-50 px-3 py-2 ring-1 ring-zinc-200"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <span class="font-medium text-zinc-900">{humanize(event.event_type)}</span>
+                <span class="text-xs text-zinc-500">{format_time(event.occurred_at)}</span>
+              </div>
+
+              <div class="mt-1 flex gap-3 text-xs text-zinc-500">
+                <span>Fit {event.fit_score || "-"}</span>
+                <span>Warmth {event.warmth_score || "-"}</span>
+              </div>
+            </div>
+
+            <p :if={Enum.empty?(@recent_events)} class="text-zinc-500">No recent signals.</p>
           </div>
         </section>
       </aside>
@@ -293,11 +456,74 @@ defmodule NerveWeb.ApprovalDraftLive do
     """
   end
 
+  defp assign_review_context(socket, review) do
+    socket
+    |> assign(:decision, Prospects.priority_entry(review.prospect).decision)
+    |> assign(:recent_events, Events.history(review.prospect.prospect_ref, limit: 5))
+  end
+
+  defp approvable?(prospect), do: is_nil(approval_block_reason(prospect))
+
+  defp approval_block_reason(%{status: "sql"}), do: "Approval blocked: prospect is already SQL."
+  defp approval_block_reason(%{status: "frozen"}), do: "Approval blocked: workflow is frozen."
+
+  defp approval_block_reason(%{status: "discarded"}),
+    do: "Approval blocked: prospect is discarded."
+
+  defp approval_block_reason(_prospect), do: nil
+
+  defp action_level_label(:act_now), do: "Act now"
+  defp action_level_label(:prepare), do: "Prepare"
+  defp action_level_label(:wait), do: "Wait"
+  defp action_level_label(:hold), do: "Hold"
+  defp action_level_label(:stop), do: "Stop"
+
+  defp action_level_class(:act_now),
+    do:
+      "inline-flex rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200"
+
+  defp action_level_class(:prepare),
+    do:
+      "inline-flex rounded-md bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700 ring-1 ring-blue-200"
+
+  defp action_level_class(:wait),
+    do:
+      "inline-flex rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200"
+
+  defp action_level_class(:hold),
+    do:
+      "inline-flex rounded-md bg-zinc-100 px-2 py-1 text-xs font-semibold text-zinc-500 ring-1 ring-zinc-200"
+
+  defp action_level_class(:stop),
+    do:
+      "inline-flex rounded-md bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 ring-1 ring-rose-200"
+
+  defp decision_signals(decision) do
+    Enum.take(decision.fit_reasons, 2) ++ Enum.take(decision.warmth_reasons, 2)
+  end
+
+  defp first_risk(decision), do: List.first(decision.risk_flags)
+
   defp approval_flash(%{kind: "message"}), do: "Approved. Workflow resumed."
   defp approval_flash(_draft), do: "Approved."
 
+  defp authorize(socket, permission) do
+    if Accounts.can?(socket.assigns.current_user, permission),
+      do: :ok,
+      else: {:error, :unauthorized}
+  end
+
+  defp unauthorized(socket),
+    do: put_flash(socket, :error, "You do not have permission for this action.")
+
   defp format_time(nil), do: ""
   defp format_time(datetime), do: Calendar.strftime(datetime, "%b %d %H:%M")
+
+  defp humanize(value) when is_binary(value) do
+    value
+    |> String.replace("_", " ")
+    |> String.capitalize()
+  end
 
   defp body_metrics(body) when is_binary(body) do
     trimmed = String.trim(body)

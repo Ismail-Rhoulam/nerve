@@ -9,6 +9,7 @@ defmodule Nerve.Prospects.Prospect do
 
   @statuses ~w(suspect qualified engaging warm sql frozen discarded)
   @bands ~w(priority standard discard)
+  @crm_sync_statuses ~w(not_started pending synced failed)
 
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id
@@ -21,8 +22,15 @@ defmodule Nerve.Prospects.Prospect do
     field :email, Nerve.EncryptedBinary, redact: true
     field :company_name, Nerve.EncryptedBinary, redact: true
     field :title, Nerve.EncryptedBinary, redact: true
+    field :engagement_post_url, Nerve.EncryptedBinary, redact: true
+    field :engagement_post_source, :string
+    field :engagement_post_observed_at, :utc_datetime_usec
 
     field :external_crm_ref, :string
+    field :crm_system, :string, default: "unspecified"
+    field :crm_sync_status, :string, default: "not_started"
+    field :crm_sync_error, :string
+    field :crm_synced_at, :utc_datetime_usec
     field :prospect_ref, :string
 
     field :fit_features, :map, default: %{}
@@ -50,7 +58,14 @@ defmodule Nerve.Prospects.Prospect do
       :email,
       :company_name,
       :title,
+      :engagement_post_url,
+      :engagement_post_source,
+      :engagement_post_observed_at,
       :external_crm_ref,
+      :crm_system,
+      :crm_sync_status,
+      :crm_sync_error,
+      :crm_synced_at,
       :prospect_ref,
       :fit_features,
       :imported_at
@@ -73,5 +88,43 @@ defmodule Nerve.Prospects.Prospect do
     prospect
     |> cast(attrs, [:status, :connected, :connection_sent_at, :last_event_at])
     |> validate_inclusion(:status, @statuses)
+  end
+
+  @doc false
+  def crm_handoff_changeset(prospect, attrs) do
+    prospect
+    |> cast(attrs, [
+      :status,
+      :external_crm_ref,
+      :crm_system,
+      :crm_sync_status,
+      :crm_sync_error,
+      :crm_synced_at,
+      :last_event_at
+    ])
+    |> validate_required([:status, :last_event_at])
+    |> validate_inclusion(:status, ["sql"])
+    |> validate_inclusion(:crm_sync_status, @crm_sync_statuses)
+    |> validate_length(:external_crm_ref, max: 160)
+    |> validate_length(:crm_system, max: 80)
+    |> validate_length(:crm_sync_error, max: 240)
+  end
+
+  @doc false
+  def crm_sync_changeset(prospect, attrs) do
+    prospect
+    |> cast(attrs, [
+      :external_crm_ref,
+      :crm_system,
+      :crm_sync_status,
+      :crm_sync_error,
+      :crm_synced_at,
+      :last_event_at
+    ])
+    |> validate_required([:crm_system, :crm_sync_status, :last_event_at])
+    |> validate_inclusion(:crm_sync_status, @crm_sync_statuses)
+    |> validate_length(:external_crm_ref, max: 160)
+    |> validate_length(:crm_system, max: 80)
+    |> validate_length(:crm_sync_error, max: 240)
   end
 end

@@ -1,21 +1,22 @@
 defmodule Nerve.Scheduler.ActionCap do
   @moduledoc """
-  The authoritative per-tenant action-cap coordinator (.docs/05). A single GenServer
-  per tenant serializes every action so check-and-reserve is atomic across ALL of
-  that tenant's prospect workflows — no code path can exceed the caps:
+  The authoritative per-LinkedIn-account action-cap coordinator (.docs/05).
 
-    * hard daily cap: **30** actions (ramped down during the 4-week warm-up);
-    * weekly connection-request sub-cap: **20**.
+  A single GenServer per LinkedIn account serializes every action so
+  check-and-reserve is atomic for that identity:
 
-  Counters are persisted to Postgres so caps survive restarts (a week-long workflow
-  must not get a fresh budget on deploy). Day/week windows roll on the tenant's
-  LOCAL calendar. This GenServer is the sole authoritative cap; Oban (OSS, no rate
-  limiting) provides only durable scheduling + the never-fire-late window guard.
+    * hard daily cap: 30 actions, ramped during warm-up;
+    * weekly connection-request sub-cap: 20.
+
+  Counters are persisted to Postgres so caps survive restarts. Day/week windows
+  roll on the LinkedIn account timezone, falling back to the tenant timezone.
   """
   use GenServer
 
-  alias Nerve.{Repo, Tenancy}
+  alias Nerve.{LinkedInAccounts, Repo, Tenancy}
+  alias Nerve.LinkedInAccounts.Account
   alias Nerve.Scheduler.Counters
+  alias Nerve.Tenancy.Tenant
 
   @hard_daily_cap 30
   @weekly_conn_cap 20
@@ -24,47 +25,83 @@ defmodule Nerve.Scheduler.ActionCap do
   # --- Public API ------------------------------------------------------------
 
   @doc """
-  Atomically reserves one action of `type` for the tenant. Returns `:ok` if within
-  caps (and durably records it), or `{:error, :daily_cap | :weekly_cap}` if not.
+  Atomically reserves one action of `type` for the tenant's default LinkedIn
+  account. Kept for existing workflow/UI callers.
   """
-  @spec reserve(Ecto.UUID.t(), atom()) :: :ok | {:error, :daily_cap | :weekly_cap}
+  @spec reserve(Ecto.UUID.t(), atom()) :: :ok | {:error, :daily_cap | :weekly_cap | term()}
   def reserve(tenant_id, type) when is_binary(tenant_id) and is_atom(type) do
-    tenant_id |> ensure_started() |> GenServer.call({:reserve, type})
+    with {:ok, {tenant, account}} <- default_account_for(tenant_id) do
+      reserve(tenant, account, type)
+    end
   end
 
-  @doc "Remaining daily budget for the tenant (for telemetry / the queue UI)."
+  @doc "Atomically reserves one action of `type` for a specific LinkedIn account."
+  @spec reserve(Tenant.t(), Account.t(), atom()) :: :ok | {:error, :daily_cap | :weekly_cap}
+  def reserve(%Tenant{} = tenant, %Account{} = account, type) when is_atom(type) do
+    tenant
+    |> ensure_started(account)
+    |> GenServer.call({:reserve, type})
+  end
+
+  @doc "Remaining daily budget for the tenant's default LinkedIn account."
   @spec daily_remaining(Ecto.UUID.t()) :: non_neg_integer()
   def daily_remaining(tenant_id) do
-    tenant_id |> ensure_started() |> GenServer.call(:daily_remaining)
+    with {:ok, {tenant, account}} <- default_account_for(tenant_id) do
+      daily_remaining(tenant, account)
+    else
+      _ -> 0
+    end
   end
 
-  @doc "Current quota snapshot for operator UI surfaces."
+  @doc "Remaining daily budget for a specific LinkedIn account."
+  @spec daily_remaining(Tenant.t(), Account.t()) :: non_neg_integer()
+  def daily_remaining(%Tenant{} = tenant, %Account{} = account) do
+    tenant
+    |> ensure_started(account)
+    |> GenServer.call(:daily_remaining)
+  end
+
+  @doc "Current quota snapshot for the tenant's default LinkedIn account."
   @spec quota_snapshot(Ecto.UUID.t()) :: map()
   def quota_snapshot(tenant_id) do
-    tenant_id |> ensure_started() |> GenServer.call(:quota_snapshot)
+    with {:ok, {tenant, account}} <- default_account_for(tenant_id) do
+      quota_snapshot(tenant, account)
+    else
+      {:error, reason} -> %{error: reason}
+    end
   end
 
-  def child_spec(tenant_id) do
+  @doc "Current quota snapshot for a specific LinkedIn account."
+  @spec quota_snapshot(Tenant.t(), Account.t()) :: map()
+  def quota_snapshot(%Tenant{} = tenant, %Account{} = account) do
+    tenant
+    |> ensure_started(account)
+    |> GenServer.call(:quota_snapshot)
+  end
+
+  def child_spec({tenant_id, linkedin_account_id}) do
     %{
-      id: {__MODULE__, tenant_id},
-      start: {__MODULE__, :start_link, [tenant_id]},
+      id: {__MODULE__, linkedin_account_id},
+      start: {__MODULE__, :start_link, [{tenant_id, linkedin_account_id}]},
       restart: :transient
     }
   end
 
-  def start_link(tenant_id) do
-    GenServer.start_link(__MODULE__, tenant_id, name: via(tenant_id))
+  def start_link({tenant_id, linkedin_account_id}) do
+    GenServer.start_link(__MODULE__, {tenant_id, linkedin_account_id},
+      name: via(linkedin_account_id)
+    )
   end
 
-  defp ensure_started(tenant_id) do
-    case Registry.lookup(Nerve.Scheduler.Registry, tenant_id) do
+  defp ensure_started(%Tenant{} = tenant, %Account{} = account) do
+    case Registry.lookup(Nerve.Scheduler.Registry, account.id) do
       [{pid, _}] ->
         pid
 
       [] ->
         case DynamicSupervisor.start_child(
                Nerve.Scheduler.DynamicSupervisor,
-               {__MODULE__, tenant_id}
+               {__MODULE__, {tenant.id, account.id}}
              ) do
           {:ok, pid} -> pid
           {:error, {:already_started, pid}} -> pid
@@ -72,61 +109,67 @@ defmodule Nerve.Scheduler.ActionCap do
     end
   end
 
-  defp via(tenant_id), do: {:via, Registry, {Nerve.Scheduler.Registry, tenant_id}}
+  defp via(linkedin_account_id),
+    do: {:via, Registry, {Nerve.Scheduler.Registry, linkedin_account_id}}
 
   # --- Server ----------------------------------------------------------------
 
   @impl true
-  def init(tenant_id) do
+  def init({tenant_id, linkedin_account_id}) do
     tenant = Tenancy.get_tenant!(tenant_id)
-    counters = load_counters(tenant)
-    {:ok, roll(%{tenant: tenant, counters: counters})}
+    account = LinkedInAccounts.get!(tenant, linkedin_account_id)
+    counters = load_counters(tenant, account)
+    {:ok, roll(%{tenant: tenant, account: account, counters: counters})}
   end
 
   @impl true
   def handle_call({:reserve, type}, _from, state) do
     state = state |> refresh_warmup() |> roll()
-    %{tenant: tenant, counters: c} = state
+    %{tenant: tenant, account: account, counters: counters} = state
 
     cond do
-      c.daily_count >= daily_cap(tenant, c.day) ->
+      counters.daily_count >= daily_cap(state, counters.day) ->
         {:reply, {:error, :daily_cap}, state}
 
-      type == @connection_action and c.weekly_conn_count >= @weekly_conn_cap ->
+      type == @connection_action and counters.weekly_conn_count >= @weekly_conn_cap ->
         {:reply, {:error, :weekly_cap}, state}
 
       true ->
-        c =
-          c
+        counters =
+          counters
           |> Map.update!(:daily_count, &(&1 + 1))
           |> maybe_inc_weekly(type)
 
-        persist(tenant, c)
-        {:reply, :ok, %{state | counters: c}}
+        persist(tenant, account, counters)
+        {:reply, :ok, %{state | counters: counters}}
     end
   end
 
   def handle_call(:daily_remaining, _from, state) do
     state = roll(state)
-    %{tenant: tenant, counters: c} = state
-    {:reply, max(0, daily_cap(tenant, c.day) - c.daily_count), state}
+    counters = state.counters
+    cap = daily_cap(state, counters.day)
+    {:reply, max(0, cap - counters.daily_count), state}
   end
 
   def handle_call(:quota_snapshot, _from, state) do
     state = state |> refresh_warmup() |> roll()
-    %{tenant: tenant, counters: c} = state
-    daily_cap = daily_cap(tenant, c.day)
+    %{account: account, counters: counters} = state
+    cap = daily_cap(state, counters.day)
 
     snapshot = %{
-      day: c.day,
-      daily_cap: daily_cap,
-      daily_used: c.daily_count,
-      daily_remaining: max(0, daily_cap - c.daily_count),
-      week_start: c.week_start,
+      linkedin_account_id: account.id,
+      linkedin_account_label: account.label,
+      linkedin_account_status: account.status,
+      day: counters.day,
+      daily_cap: cap,
+      daily_used: counters.daily_count,
+      daily_remaining: max(0, cap - counters.daily_count),
+      week_start: counters.week_start,
       weekly_connection_cap: @weekly_conn_cap,
-      weekly_connection_used: c.weekly_conn_count,
-      weekly_connection_remaining: max(0, @weekly_conn_cap - c.weekly_conn_count),
-      warmup_started_on: tenant.warmup_started_on
+      weekly_connection_used: counters.weekly_conn_count,
+      weekly_connection_remaining: max(0, @weekly_conn_cap - counters.weekly_conn_count),
+      warmup_started_on: warmup_started_on(state)
     }
 
     {:reply, snapshot, state}
@@ -134,45 +177,62 @@ defmodule Nerve.Scheduler.ActionCap do
 
   # --- Internals -------------------------------------------------------------
 
-  defp maybe_inc_weekly(c, @connection_action), do: Map.update!(c, :weekly_conn_count, &(&1 + 1))
-  defp maybe_inc_weekly(c, _type), do: c
+  defp default_account_for(tenant_id) do
+    tenant = Tenancy.get_tenant!(tenant_id)
 
-  # The 4-week warm-up ramp must never be skipped (invariant #4). If this coordinator
-  # was spawned before the tenant's warm-up date was set (e.g. by a telemetry poll),
-  # the cached struct would have warmup_started_on: nil → full cap. Re-read it from
-  # the DB while still nil so a later-set ramp date is picked up; once set, it sticks.
-  defp refresh_warmup(%{tenant: %{warmup_started_on: nil} = tenant} = state) do
-    %{state | tenant: Tenancy.get_tenant!(tenant.id)}
+    case LinkedInAccounts.default(tenant) do
+      {:ok, account} -> {:ok, {tenant, account}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp maybe_inc_weekly(counters, @connection_action),
+    do: Map.update!(counters, :weekly_conn_count, &(&1 + 1))
+
+  defp maybe_inc_weekly(counters, _type), do: counters
+
+  # If warm-up is configured after this coordinator spawned, re-read while the
+  # account still has no warm-up date so the ramp cannot be skipped.
+  defp refresh_warmup(%{account: %{warmup_started_on: nil} = account, tenant: tenant} = state) do
+    tenant = Tenancy.get_tenant!(tenant.id)
+    account = LinkedInAccounts.get!(tenant, account.id)
+    %{state | tenant: tenant, account: account}
   end
 
   defp refresh_warmup(state), do: state
 
-  # Lazily roll the daily/weekly windows on the tenant's LOCAL calendar.
-  defp roll(%{tenant: tenant, counters: c} = state) do
-    today = local_today(tenant)
+  defp roll(state) do
+    today = local_today(state)
     week_start = Date.beginning_of_week(today)
 
-    c =
-      c
+    counters =
+      state.counters
       |> reset_if_new_day(today)
       |> reset_if_new_week(week_start)
 
-    %{state | counters: c}
+    %{state | counters: counters}
   end
 
-  defp reset_if_new_day(c, today) do
-    if c.day == today, do: c, else: %{c | day: today, daily_count: 0}
+  defp reset_if_new_day(counters, today) do
+    if counters.day == today,
+      do: counters,
+      else: %{counters | day: today, daily_count: 0}
   end
 
-  defp reset_if_new_week(c, week_start) do
-    if c.week_start == week_start,
-      do: c,
-      else: %{c | week_start: week_start, weekly_conn_count: 0}
+  defp reset_if_new_week(counters, week_start) do
+    if counters.week_start == week_start,
+      do: counters,
+      else: %{counters | week_start: week_start, weekly_conn_count: 0}
   end
 
-  defp daily_cap(%{warmup_started_on: nil}, _today), do: @hard_daily_cap
+  defp daily_cap(state, today) do
+    case warmup_started_on(state) do
+      nil -> @hard_daily_cap
+      started -> ramp_cap(started, today)
+    end
+  end
 
-  defp daily_cap(%{warmup_started_on: started}, today) do
+  defp ramp_cap(started, today) do
     case Date.diff(today, started) do
       d when d < 0 -> @hard_daily_cap
       d when d < 7 -> 5
@@ -183,32 +243,50 @@ defmodule Nerve.Scheduler.ActionCap do
     end
   end
 
-  defp local_today(%{timezone: tz}) do
+  defp warmup_started_on(%{account: %{warmup_started_on: %Date{} = started}}), do: started
+  defp warmup_started_on(%{tenant: %{warmup_started_on: %Date{} = started}}), do: started
+  defp warmup_started_on(_state), do: nil
+
+  defp local_today(%{account: account, tenant: tenant}) do
+    tz = account.timezone || tenant.timezone
+
     case DateTime.now(tz, Tz.TimeZoneDatabase) do
       {:ok, dt} -> DateTime.to_date(dt)
       _ -> Date.utc_today()
     end
   end
 
-  defp load_counters(tenant) do
+  defp load_counters(tenant, account) do
     Tenancy.with_tenant(tenant, fn ->
-      case Repo.get(Counters, tenant.id) do
-        nil -> %Counters{tenant_id: tenant.id, day: nil, week_start: nil}
-        c -> c
+      case Repo.get(Counters, account.id) do
+        nil ->
+          %Counters{
+            tenant_id: tenant.id,
+            linkedin_account_id: account.id,
+            day: nil,
+            week_start: nil
+          }
+
+        counters ->
+          counters
       end
     end)
   end
 
-  defp persist(tenant, %Counters{} = c) do
-    attrs = Map.take(c, [:tenant_id, :day, :daily_count, :week_start, :weekly_conn_count])
+  defp persist(tenant, account, %Counters{} = counters) do
+    attrs =
+      counters
+      |> Map.take([:day, :daily_count, :week_start, :weekly_conn_count])
+      |> Map.put(:tenant_id, tenant.id)
+      |> Map.put(:linkedin_account_id, account.id)
 
     Tenancy.with_tenant(tenant, fn ->
       %Counters{}
-      |> Counters.changeset(Map.put(attrs, :tenant_id, tenant.id))
+      |> Counters.changeset(attrs)
       |> Repo.insert(
         on_conflict:
           {:replace, [:day, :daily_count, :week_start, :weekly_conn_count, :updated_at]},
-        conflict_target: :tenant_id
+        conflict_target: :linkedin_account_id
       )
     end)
   end

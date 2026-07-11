@@ -51,6 +51,8 @@ DOCS_03_EVENT_CATALOG = {
     "workflow_paused",
     "workflow_resumed",
     "workflow_frozen",
+    "crm_sync_succeeded",
+    "crm_sync_failed",
 }
 
 
@@ -112,6 +114,7 @@ def test_text_sets_empty_by_default() -> None:
         "deal_won",
         "account_restricted",
         "workflow_started",
+        "crm_sync_succeeded",
     ],
 )
 def test_positive_record_passes(analyzer, event_type) -> None:

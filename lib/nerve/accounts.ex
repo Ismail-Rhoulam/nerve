@@ -12,6 +12,21 @@ defmodule Nerve.Accounts do
   alias Nerve.Tenancy.Tenant
   alias Nerve.Accounts.{User, UserToken}
 
+  @role_order %{"admin" => 0, "operator" => 1, "reviewer" => 2, "viewer" => 3}
+
+  @permissions %{
+    "admin" => [
+      :manage_team,
+      :manage_integrations,
+      :manage_workflows,
+      :manage_prospects,
+      :review_drafts
+    ],
+    "operator" => [:manage_workflows, :manage_prospects],
+    "reviewer" => [:review_drafts],
+    "viewer" => []
+  }
+
   @doc "Registers an operator inside a tenant's context."
   @spec register_user(Tenant.t(), map()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t()}
   def register_user(%Tenant{} = tenant, attrs) do
@@ -30,7 +45,36 @@ defmodule Nerve.Accounts do
 
       Repo.all(from u in User, order_by: [asc: u.role, asc: u.email])
     end)
+    |> Enum.sort_by(fn user -> {role_rank(user.role), user.email} end)
   end
+
+  @doc "All supported workspace roles in display order."
+  @spec roles() :: [String.t()]
+  def roles, do: User.roles()
+
+  @doc "Updates a member role. Admins are expected to guard this at the caller boundary."
+  @spec update_user_role(Tenant.t(), User.t(), String.t()) ::
+          {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  def update_user_role(%Tenant{} = tenant, %User{} = user, role) when is_binary(role) do
+    Tenancy.with_tenant(tenant, fn ->
+      user
+      |> Ecto.Changeset.cast(%{"role" => role}, [:role])
+      |> Ecto.Changeset.validate_inclusion(:role, User.roles())
+      |> Repo.update()
+    end)
+  end
+
+  @doc "Returns true when a user has a named workspace permission."
+  @spec can?(User.t() | nil, atom()) :: boolean()
+  def can?(%User{role: "admin"}, _permission), do: true
+
+  def can?(%User{role: role}, permission) when is_atom(permission) do
+    @permissions
+    |> Map.get(role, [])
+    |> Enum.member?(permission)
+  end
+
+  def can?(_user, _permission), do: false
 
   @doc """
   Authenticates by workspace + email + password. Resolves the tenant by slug, then
@@ -95,4 +139,6 @@ defmodule Nerve.Accounts do
   end
 
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+
+  defp role_rank(role), do: Map.get(@role_order, role, 99)
 end

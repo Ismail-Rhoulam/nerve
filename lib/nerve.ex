@@ -27,14 +27,17 @@ defmodule Nerve do
       Prospects,
       Events,
       PIIGate,
+      LinkedInAccounts,
       Scoring,
       Outreach,
       LLM,
       Pilot,
+      CRM,
       Scheduler,
       BrowserOps,
       Workflows,
       Targeting,
-      Discovery
+      Discovery,
+      Operations
     ]
 end

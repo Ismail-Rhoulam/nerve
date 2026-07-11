@@ -5,7 +5,7 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
 
   setup %{conn: conn} do
     tenant = tenant_fixture()
-    user = user_fixture(tenant)
+    user = user_fixture(tenant, %{role: "reviewer"})
 
     prospect =
       prospect_fixture(tenant, %{
@@ -46,6 +46,7 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
     assert html =~ "Acme Labs"
     assert html =~ "Hi Jane from the LLM"
     assert html =~ "Review"
+    assert html =~ "Open prospect"
   end
 
   test "reject moves a pending draft out of the queue", %{
@@ -141,6 +142,10 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
     assert html =~ "Jane Review"
     assert html =~ "Detailed draft"
     assert html =~ "Review signals"
+    assert html =~ "Decision"
+    assert html =~ "Act now"
+    assert html =~ "Connection live"
+    assert html =~ "Recent signals"
     assert html =~ "Words"
     assert html =~ "Question"
 
@@ -148,10 +153,54 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
     |> form("#approve-#{draft.id}", %{"body" => "Detailed approval"})
     |> render_submit()
 
+    assert_redirect(view, ~p"/prospects/#{prospect.id}")
+
     approved = Outreach.get_draft!(tenant, draft.id)
     assert approved.status == "approved"
     assert approved.body == "Detailed approval"
     assert approved.approved_by == user.id
+  end
+
+  test "detail page can save edits without approving the draft", %{
+    conn: conn,
+    tenant: tenant,
+    prospect: prospect
+  } do
+    {:ok, draft} = Outreach.create_draft(tenant, prospect, "message", "Draft to save")
+
+    {:ok, view, _html} = live(conn, ~p"/approvals/#{draft.id}")
+
+    html =
+      view
+      |> form("#approve-#{draft.id}", %{
+        "body" => "  Saved but not approved  ",
+        "intent" => "save"
+      })
+      |> render_submit()
+
+    saved = Outreach.get_draft!(tenant, draft.id)
+    assert saved.status == "pending"
+    assert saved.body == "Saved but not approved"
+    assert html =~ "Saved but not approved"
+  end
+
+  test "detail page blocks approval when the prospect is terminal", %{
+    conn: conn,
+    tenant: tenant,
+    prospect: prospect
+  } do
+    {:ok, terminal} = Prospects.update_lifecycle(tenant, prospect, %{status: "sql"})
+    {:ok, draft} = Outreach.create_draft(tenant, terminal, "message", "Terminal draft")
+
+    {:ok, view, html} = live(conn, ~p"/approvals/#{draft.id}")
+
+    assert html =~ "Approval blocked: prospect is already SQL."
+
+    view
+    |> form("#approve-#{draft.id}", %{"body" => "Should stay pending"})
+    |> render_submit()
+
+    assert Outreach.get_draft!(tenant, draft.id).status == "pending"
   end
 
   test "detail editor updates review signals while the draft is edited", %{
@@ -173,6 +222,26 @@ defmodule NerveWeb.ApprovalQueueLiveTest do
     assert html =~ "Present"
     assert html =~ "Ready"
     assert html =~ "7"
+  end
+
+  test "operator can inspect but cannot approve a draft", %{
+    conn: conn,
+    tenant: tenant,
+    prospect: prospect
+  } do
+    operator = user_fixture(tenant, %{email: "operator-review@example.com", role: "operator"})
+    conn = log_in_user(conn, tenant, operator)
+    {:ok, draft} = Outreach.create_draft(tenant, prospect, "message", "Needs reviewer")
+
+    {:ok, view, html} = live(conn, ~p"/approvals/#{draft.id}")
+
+    assert html =~ "your role cannot save, approve, or reject"
+
+    view
+    |> form("#approve-#{draft.id}", %{"body" => "Operator should not approve"})
+    |> render_submit()
+
+    assert Outreach.get_draft!(tenant, draft.id).status == "pending"
   end
 
   defp stub_browser_ok do

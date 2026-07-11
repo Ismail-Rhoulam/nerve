@@ -26,6 +26,7 @@ config :nerve, Oban,
   repo: Nerve.Repo,
   queues: [
     browser_actions: 10,
+    crm_sync: 5,
     scoring: 5,
     outreach: 5,
     maintenance: 3
@@ -71,6 +72,13 @@ config :tailwind,
 # --- Misc -------------------------------------------------------------------
 config :phoenix, :json_library, Jason
 config :elixir, :time_zone_database, Tz.TimeZoneDatabase
+
+# CRM sync defaults to the safe local adapter. runtime.exs switches this to the
+# real provider when CRM_PROVIDER=hubspot is configured.
+config :nerve, Nerve.CRM,
+  provider: "mock",
+  adapter: Nerve.CRM.MockAdapter,
+  hubspot: [api_base: "https://api.hubapi.com"]
 
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",

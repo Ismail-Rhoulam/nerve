@@ -1,7 +1,7 @@
 defmodule NerveWeb.ActionQueueLiveTest do
   use NerveWeb.ConnCase, async: false
 
-  alias Nerve.{Prospects, Workflows}
+  alias Nerve.{Outreach, Prospects, Scheduler, Workflows}
 
   setup %{conn: conn} do
     tenant = tenant_fixture()
@@ -25,12 +25,18 @@ defmodule NerveWeb.ActionQueueLiveTest do
 
     assert html =~ "Jane Ready"
     assert html =~ "Ready for outreach"
+    assert html =~ "Act now"
+    assert html =~ "Connection live"
     assert html =~ "Draft outreach message"
     assert html =~ "Nora Connect"
     assert html =~ "Needs connection"
+    assert html =~ "Prepare"
+    assert html =~ "Connection not accepted"
     assert html =~ "Start engagement sequence"
     assert html =~ "Not started"
     assert html =~ "Start"
+    assert html =~ "LinkedIn actions left"
+    assert html =~ "Safe to run"
     refute html =~ "Liam Low"
     refute html =~ "Do not spend LinkedIn actions"
   end
@@ -56,6 +62,40 @@ defmodule NerveWeb.ActionQueueLiveTest do
     assert html =~ "Pause"
     assert html =~ "Freeze"
     refute html =~ "start_workflow"
+  end
+
+  test "surfaces pending drafts as the next operator handoff", %{conn: conn, tenant: tenant} do
+    prospect = prospect(tenant, "Jane Review", 82, 55, %{connected: true, status: "warm"})
+    {:ok, draft} = Outreach.create_draft(tenant, prospect, "message", "Pending review")
+
+    {:ok, view, html} = live(conn, ~p"/queue")
+
+    assert html =~ "Jane Review"
+    assert html =~ "Review message"
+    assert html =~ "Review draft"
+    assert html =~ "Open"
+    assert has_element?(view, "a[href='/approvals/#{draft.id}']", "Review draft")
+
+    refute has_element?(
+             view,
+             "button[phx-click='start_workflow'][phx-value-id='#{prospect.id}']"
+           )
+  end
+
+  test "viewer can inspect queue but cannot start workflows", %{conn: conn, tenant: tenant} do
+    prospect = prospect(tenant, "Nora Connect", 90, 25)
+    viewer = user_fixture(tenant, %{email: "viewer-queue@example.com", role: "viewer"})
+    conn = log_in_user(conn, tenant, viewer)
+
+    {:ok, view, html} = live(conn, ~p"/queue")
+
+    assert html =~ "Nora Connect"
+    refute has_element?(view, "button[phx-click='start_workflow'][phx-value-id='#{prospect.id}']")
+
+    render_click(view, "start_workflow", %{"id" => prospect.id})
+
+    assert Workflows.get_state(tenant, prospect.id) == nil
+    assert render(view) =~ "You do not have permission"
   end
 
   test "pauses and resumes a running workflow from the queue", %{conn: conn, tenant: tenant} do
@@ -89,6 +129,20 @@ defmodule NerveWeb.ActionQueueLiveTest do
     assert html =~ "Pause"
   end
 
+  test "shows quota-paused starts when daily action budget is exhausted", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    prospect = prospect(tenant, "Nora Connect", 90, 25)
+    for _ <- 1..30, do: Scheduler.reserve(tenant.id, :like)
+
+    {:ok, view, html} = live(conn, ~p"/queue")
+
+    assert html =~ "Daily action quota reached"
+    assert html =~ "Quota paused"
+    refute has_element?(view, "button[phx-click='start_workflow'][phx-value-id='#{prospect.id}']")
+  end
+
   test "freezes a running workflow from the queue", %{conn: conn, tenant: tenant} do
     prospect = prospect(tenant, "Nora Connect", 90, 25)
     {:ok, _state} = Workflows.start_from_queue(tenant, prospect)
@@ -113,7 +167,13 @@ defmodule NerveWeb.ActionQueueLiveTest do
         full_name: name,
         linkedin_url: "https://www.linkedin.com/in/#{System.unique_integer([:positive])}",
         title: "Growth Lead",
-        company_name: "Acme"
+        company_name: "Acme",
+        fit_features: %{
+          "seniority" => "director",
+          "signal_type" => "pricing_post_engagement",
+          "source_band" => "topic_thread",
+          "discovery_reason" => "growth_stack_research"
+        }
       })
 
     {:ok, prospect} =

@@ -15,7 +15,13 @@
 
     <nav class="flex-1 space-y-1 px-3 py-4 text-sm">
       <.nav_link navigate={~p"/"} icon="hero-chart-bar-square" label="Dashboard" />
+      <.nav_link
+        navigate={~p"/operations"}
+        icon="hero-presentation-chart-line"
+        label="Operations"
+      />
       <.nav_link navigate={~p"/queue"} icon="hero-queue-list" label="Action queue" />
+      <.nav_link navigate={~p"/linkedin"} icon="hero-identification" label="LinkedIn" />
       <.nav_link navigate={~p"/approvals"} icon="hero-check-badge" label="Approvals" />
       <.nav_link navigate={~p"/prospects"} icon="hero-users" label="Prospects" />
       <.nav_link navigate={~p"/log"} icon="hero-pencil-square" label="Log event" />
@@ -68,6 +74,8 @@
 
       <nav class="flex gap-2 overflow-x-auto px-4 pb-3 text-sm">
         <.mobile_nav navigate={~p"/queue"} label="Queue" />
+        <.mobile_nav navigate={~p"/linkedin"} label="LinkedIn" />
+        <.mobile_nav navigate={~p"/operations"} label="Operations" />
         <.mobile_nav navigate={~p"/approvals"} label="Approvals" />
         <.mobile_nav navigate={~p"/prospects"} label="Prospects" />
         <.mobile_nav navigate={~p"/log"} label="Log" />

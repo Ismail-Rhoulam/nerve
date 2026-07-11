@@ -45,6 +45,26 @@ defmodule Nerve.Tenancy do
     |> Repo.insert()
   end
 
+  @doc """
+  Persists workspace CRM settings.
+
+  A blank token keeps the existing token for live providers, so admins can change
+  the endpoint without retyping the secret. Switching to mock clears live CRM
+  connection material for that workspace.
+  """
+  @spec update_crm_settings(Tenant.t(), map()) :: {:ok, Tenant.t()} | {:error, Ecto.Changeset.t()}
+  def update_crm_settings(%Tenant{} = tenant, attrs) do
+    attrs =
+      attrs
+      |> stringify()
+      |> normalize_crm_setting_keys()
+      |> preserve_existing_token_unless_mock()
+
+    tenant
+    |> Tenant.crm_settings_changeset(attrs)
+    |> Repo.update()
+  end
+
   @doc "Resolves a tenant to its cell + DSN. `nil` db_dsn means the default box."
   @spec resolve_route(Tenant.t() | Ecto.UUID.t()) :: {String.t(), String.t() | nil}
   def resolve_route(%Tenant{} = tenant), do: {tenant.cell_id, tenant.db_dsn}
@@ -67,4 +87,37 @@ defmodule Nerve.Tenancy do
   defp stringify(map) do
     Map.new(map, fn {k, v} -> {to_string(k), v} end)
   end
+
+  defp normalize_crm_setting_keys(attrs) do
+    attrs
+    |> rename_key("provider", "crm_provider")
+    |> rename_key("api_base", "crm_api_base")
+    |> rename_key("api_token", "crm_api_token")
+  end
+
+  defp rename_key(attrs, from, to) do
+    case Map.fetch(attrs, from) do
+      {:ok, value} -> attrs |> Map.delete(from) |> Map.put_new(to, value)
+      :error -> attrs
+    end
+  end
+
+  defp preserve_existing_token_unless_mock(%{"crm_provider" => "mock"} = attrs),
+    do: Map.put(attrs, "crm_api_token", nil)
+
+  defp preserve_existing_token_unless_mock(attrs) do
+    token = attrs["crm_api_token"]
+
+    if blank?(token) do
+      attrs
+      |> Map.delete("crm_api_token")
+      |> Map.delete("api_token")
+    else
+      attrs
+    end
+  end
+
+  defp blank?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank?(nil), do: true
+  defp blank?(_value), do: false
 end
