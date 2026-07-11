@@ -28,6 +28,9 @@ defmodule Nerve.Prospects.Prospect do
     field :fit_features, :map, default: %{}
     field :fit_score, :integer
     field :fit_band, :string
+    field :fit_icp_id, :binary_id
+    field :fit_icp_version, :integer
+    field :fit_threshold, :integer
     field :warmth_score, :integer, default: 0
     field :status, :string, default: "suspect"
     field :connected, :boolean, default: false
@@ -62,7 +65,15 @@ defmodule Nerve.Prospects.Prospect do
   @doc false
   def score_changeset(prospect, attrs) do
     prospect
-    |> cast(attrs, [:fit_score, :fit_band, :warmth_score, :last_event_at])
+    |> cast(attrs, [
+      :fit_score,
+      :fit_band,
+      :fit_icp_id,
+      :fit_icp_version,
+      :fit_threshold,
+      :warmth_score,
+      :last_event_at
+    ])
     |> validate_inclusion(:fit_band, @bands)
     |> validate_number(:fit_score, greater_than_or_equal_to: 0, less_than_or_equal_to: 100)
     |> validate_number(:warmth_score, greater_than_or_equal_to: 0, less_than_or_equal_to: 100)

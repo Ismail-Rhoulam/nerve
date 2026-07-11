@@ -60,6 +60,9 @@ export type Params = z.infer<typeof ParamsSchema>;
 export const ExecuteRequestSchema = z.object({
   action: ActionSchema,
   user_id: z.string().min(1),
+  linkedin_account_id: z.string().min(1),
+  action_attempt_id: z.string().min(1),
+  idempotency_key: z.string().min(1).max(255),
   params: ParamsSchema.default({}),
   proxy_url: z.string().min(1),
   dry_run: z.boolean().default(false),
@@ -67,7 +70,7 @@ export const ExecuteRequestSchema = z.object({
 export type ExecuteRequest = z.infer<typeof ExecuteRequestSchema>;
 
 /** Session-health verdict produced by the health-check before any action runs. */
-export const SessionHealthSchema = z.enum(["ok", "expired", "challenged"]);
+export const SessionHealthSchema = z.enum(["ok", "expired", "challenged", "restricted"]);
 export type SessionHealth = z.infer<typeof SessionHealthSchema>;
 
 /** A Plane-B-bound event the worker emits for Elixir to persist (after the PII Gate). */
@@ -76,11 +79,28 @@ export interface WorkerEvent {
   payload: Record<string, unknown>;
 }
 
+export const ActionResultSchema = z.enum(["succeeded", "failed_safe", "outcome_unknown"]);
+export type ActionResult = z.infer<typeof ActionResultSchema>;
+
+/** Structured Plane-A evidence used by Elixir to reconcile an action attempt. */
+export interface ExternalEvidence {
+  action: Action;
+  linkedin_account_id: string;
+  action_attempt_id: string;
+  target_url: string | null;
+  browser_url: string | null;
+  mutation_control: string | null;
+  mutation_attempted: boolean;
+  dry_run: boolean;
+}
+
 /** Success response: the action ran (or was simulated under dry_run). */
 export interface ExecuteOkResponse {
   ok: true;
+  outcome: "succeeded";
   session_health: "ok";
   result: Record<string, unknown>;
+  external_evidence: ExternalEvidence;
   events: WorkerEvent[];
 }
 
@@ -90,23 +110,44 @@ export interface ExecuteOkResponse {
  */
 export interface ExecuteReauthResponse {
   ok: false;
-  session_health: "expired" | "challenged";
+  outcome: "failed_safe";
+  session_health: "expired" | "challenged" | "restricted";
   reauth_required: true;
+  external_evidence: ExternalEvidence;
 }
 
-export type ExecuteResponse = ExecuteOkResponse | ExecuteReauthResponse;
+export type ExecuteResponse = ExecuteOkResponse | ExecuteReauthResponse | ExecuteFailedResponse;
+
+export const InboxSyncRequestSchema = z.object({
+  linkedin_account_id: z.string().min(1),
+  proxy_url: z.string().min(1),
+  max_threads: z.number().int().min(1).max(100).default(25),
+});
+export type InboxSyncRequest = z.infer<typeof InboxSyncRequestSchema>;
+
+export interface InboxMessage {
+  external_ref: string;
+  participant_profile_url: string;
+  body: string;
+  occurred_at: string;
+}
+
+export type InboxSyncResponse =
+  | { ok: true; session_health: "ok"; messages: InboxMessage[] }
+  | { ok: false; session_health: "expired" | "challenged" | "restricted"; reauth_required: true };
 
 /**
- * Action-failure response (HTTP 502). NOT a re-auth and NOT a success — the
- * session was healthy but the action itself failed (e.g. selector drift, target
- * gone, timeout). Elixir routes this to an Oban retry, distinct from the re-auth
- * path. The browser is already torn down by runAction's finally before this returns.
+ * Action-failure response. `failed_safe` (HTTP 502) permits policy-controlled
+ * upstream retry because no mutation was attempted. `outcome_unknown` (HTTP 409)
+ * MUST be reconciled and never blindly retried because LinkedIn may have applied it.
  */
 export interface ExecuteFailedResponse {
   ok: false;
+  outcome: "failed_safe" | "outcome_unknown";
   session_health: "ok";
   failed: true;
   error: string;
+  external_evidence: ExternalEvidence;
   events: WorkerEvent[];
 }
 
@@ -237,7 +278,7 @@ export interface DiscoverOkResponse {
  */
 export interface DiscoverReauthResponse {
   ok: false;
-  session_health: "expired" | "challenged";
+  session_health: "expired" | "challenged" | "restricted";
   reauth_required: true;
 }
 

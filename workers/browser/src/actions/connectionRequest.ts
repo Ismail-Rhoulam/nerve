@@ -9,7 +9,7 @@
  */
 
 import { SELECTORS, TIMEOUTS } from "./selectors.js";
-import { jitter, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
+import { evidence, finalMutationClick, jitter, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
 
 export async function connectionRequest(ctx: ActionContext): Promise<ActionOutcome> {
   const profileUrl = requireParam(ctx.params, "profile_url");
@@ -35,16 +35,17 @@ export async function connectionRequest(ctx: ActionContext): Promise<ActionOutco
   }
 
   if (ctx.dryRun) {
-    return outcome(profileUrl, note, true);
+    return outcome(ctx, profileUrl, note, true);
   }
 
-  await ctx.page.getByRole("button", { name: SELECTORS.sendInviteButton }).first().click({
-    timeout: TIMEOUTS.action,
-  });
-  return outcome(profileUrl, note, false);
+  const sendButton = ctx.page.getByRole("button", { name: SELECTORS.sendInviteButton }).first();
+  await finalMutationClick(ctx, profileUrl, "send_invitation", () =>
+    sendButton.click({ timeout: TIMEOUTS.action }),
+  );
+  return outcome(ctx, profileUrl, note, false);
 }
 
-function outcome(profileUrl: string, note: string | undefined, dryRun: boolean): ActionOutcome {
+function outcome(ctx: ActionContext, profileUrl: string, note: string | undefined, dryRun: boolean): ActionOutcome {
   return {
     result: {
       action: "connection_request",
@@ -52,6 +53,7 @@ function outcome(profileUrl: string, note: string | undefined, dryRun: boolean):
       with_note: Boolean(note),
       sent: !dryRun,
     },
+    externalEvidence: evidence(ctx, profileUrl, "send_invitation", !dryRun),
     events: [
       {
         event_type: "connection_requested",

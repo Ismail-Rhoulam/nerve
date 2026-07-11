@@ -24,7 +24,9 @@ defmodule Nerve.LLM.StubAdapter do
   def classify_fit(profile, targeting) do
     title = str(profile["title"] || profile[:title])
     titles = (targeting["titles"] || targeting[:titles] || []) |> Enum.map(&String.downcase/1)
-    role_match = if titles == [] or Enum.any?(titles, &String.contains?(title, &1)), do: 1, else: 0
+
+    role_match =
+      if titles == [] or Enum.any?(titles, &String.contains?(title, &1)), do: 1, else: 0
 
     # Discovered via a live signal → the prospect is active by definition.
     {:ok,
@@ -39,13 +41,49 @@ defmodule Nerve.LLM.StubAdapter do
      }}
   end
 
+  @impl true
+  def classify_handoff(reply, signals) do
+    normalized = String.downcase(reply)
+
+    match =
+      Enum.find(signals, fn signal ->
+        examples = signal[:examples] || signal["examples"] || []
+        Enum.any?(examples, &String.contains?(normalized, String.downcase(&1)))
+      end)
+
+    if match do
+      {:ok,
+       %{
+         "matched_signal_id" => match[:id] || match["id"],
+         "confidence" => 0.95,
+         "evidence" => "semantic example match"
+       }}
+    else
+      {:ok,
+       %{
+         "matched_signal_id" => nil,
+         "confidence" => 0.0,
+         "evidence" => "no configured signal matched"
+       }}
+    end
+  end
+
   defp seniority(title) do
     cond do
-      String.contains?(title, ["chief", "ceo", "cto", "cmo", "cfo", "founder", "owner"]) -> "c_level"
-      String.contains?(title, ["vp", "vice president"]) -> "vp"
-      String.contains?(title, ["head", "director"]) -> "director"
-      String.contains?(title, ["manager", "lead"]) -> "manager"
-      true -> "ic"
+      String.contains?(title, ["chief", "ceo", "cto", "cmo", "cfo", "founder", "owner"]) ->
+        "c_level"
+
+      String.contains?(title, ["vp", "vice president"]) ->
+        "vp"
+
+      String.contains?(title, ["head", "director"]) ->
+        "director"
+
+      String.contains?(title, ["manager", "lead"]) ->
+        "manager"
+
+      true ->
+        "ic"
     end
   end
 

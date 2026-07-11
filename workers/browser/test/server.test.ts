@@ -25,6 +25,9 @@ function makeApp(slots = 4, mockOpts: MockOptions = {}) {
 const validBody = {
   action: "like",
   user_id: "user-1",
+  linkedin_account_id: "linkedin-account-1",
+  action_attempt_id: "attempt-1",
+  idempotency_key: "linkedin-account-1:attempt-1",
   proxy_url: "http://u:p@gw.example.com:8000",
   params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
   dry_run: true,
@@ -93,6 +96,18 @@ describe("POST /execute — schema validation", () => {
     await app.close();
   });
 
+  it.each(["linkedin_account_id", "action_attempt_id", "idempotency_key"])(
+    "422 when required attempt metadata %s is missing",
+    async (field) => {
+      const app = makeApp();
+      const payload = { ...validBody } as Record<string, unknown>;
+      delete payload[field];
+      const res = await app.inject({ method: "POST", url: "/execute", payload });
+      expect(res.statusCode).toBe(422);
+      await app.close();
+    },
+  );
+
   it("422 on a non-URL profile/post param", async () => {
     const app = makeApp();
     const res = await app.inject({
@@ -112,10 +127,15 @@ describe("POST /execute — contract shapes", () => {
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.ok).toBe(true);
+    expect(body.outcome).toBe("succeeded");
     expect(body.session_health).toBe("ok");
     expect(Array.isArray(body.events)).toBe(true);
     expect(body.result.action).toBe("like");
     expect(body.result.clicked).toBe(false); // dry_run
+    expect(body.external_evidence).toMatchObject({
+      linkedin_account_id: "linkedin-account-1",
+      action_attempt_id: "attempt-1",
+    });
     await app.close();
   });
 
@@ -123,8 +143,9 @@ describe("POST /execute — contract shapes", () => {
     const app = makeApp(4, { healthUrl: "https://www.linkedin.com/login", authedVisible: false });
     const res = await app.inject({ method: "POST", url: "/execute", payload: validBody });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({
+    expect(res.json()).toMatchObject({
       ok: false,
+      outcome: "failed_safe",
       session_health: "expired",
       reauth_required: true,
     });
@@ -141,9 +162,10 @@ describe("POST /execute — contract shapes", () => {
     expect(res.statusCode).toBe(502);
     const body = res.json();
     expect(body.ok).toBe(false);
+    expect(body.outcome).toBe("failed_safe");
     expect(body.failed).toBe(true);
     expect(body.session_health).toBe("ok");
-    expect(body.events[0].event_type).toBe("action_failed");
+    expect(body.events[0].event_type).toBe("action_failed_safe");
     await app.close();
   });
 });
@@ -157,12 +179,62 @@ describe("POST /execute — defaults", () => {
       payload: {
         action: "profile_view",
         user_id: "user-2",
+        linkedin_account_id: "linkedin-account-2",
+        action_attempt_id: "attempt-2",
+        idempotency_key: "linkedin-account-2:attempt-2",
         proxy_url: "http://u:p@gw.example.com:8000",
         params: { profile_url: "https://www.linkedin.com/in/someone/" },
       },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().ok).toBe(true);
+    await app.close();
+  });
+
+  it("409 outcome_unknown after a final click loses confirmation", async () => {
+    const app = makeApp(4, { failAfterClickNumber: 1 });
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { ...validBody, dry_run: false },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      ok: false,
+      outcome: "outcome_unknown",
+      external_evidence: { mutation_attempted: true, mutation_control: "like" },
+    });
+    await app.close();
+  });
+});
+
+describe("POST /inbox/sync", () => {
+  const inboxBody = {
+    linkedin_account_id: "linkedin-account-1",
+    proxy_url: "http://u:p@gw.example.com:8000",
+    max_threads: 25,
+  };
+
+  it("rejects requests without an account-scoped proxy contract", async () => {
+    const app = makeApp();
+    const res = await app.inject({ method: "POST", url: "/inbox/sync", payload: {} });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
+
+  it("returns a read-only message collection for a healthy session", async () => {
+    const app = makeApp(4, { authedVisible: true });
+    const res = await app.inject({ method: "POST", url: "/inbox/sync", payload: inboxBody });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true, session_health: "ok", messages: [] });
+    await app.close();
+  });
+
+  it("reports reauthentication without reading threads", async () => {
+    const app = makeApp(4, { healthUrl: "https://www.linkedin.com/checkpoint/challenge", authedVisible: false });
+    const res = await app.inject({ method: "POST", url: "/inbox/sync", payload: inboxBody });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: false, session_health: "challenged", reauth_required: true });
     await app.close();
   });
 });

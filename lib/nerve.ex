@@ -35,6 +35,13 @@ defmodule Nerve do
       BrowserOps,
       Workflows,
       Targeting,
-      Discovery
+      Discovery,
+      LinkedIn,
+      Campaigns,
+      ActionAttempts,
+      Conversations,
+      Handoffs,
+      Notifications,
+      Inbox
     ]
 end

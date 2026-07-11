@@ -8,18 +8,69 @@
  */
 
 import type { PageLike } from "../session.js";
-import type { Params, WorkerEvent } from "../types.js";
+import type { Action, ExternalEvidence, Params, WorkerEvent } from "../types.js";
 
 export interface ActionContext {
   page: PageLike;
   userId: string;
+  action: Action;
+  linkedinAccountId: string;
+  actionAttemptId: string;
   params: Params;
   dryRun: boolean;
 }
 
 export interface ActionOutcome {
   result: Record<string, unknown>;
+  externalEvidence: ExternalEvidence;
   events: WorkerEvent[];
+}
+
+export class OutcomeUnknownError extends Error {
+  constructor(
+    message: string,
+    readonly externalEvidence: ExternalEvidence,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "OutcomeUnknownError";
+  }
+}
+
+export function evidence(
+  ctx: ActionContext,
+  targetUrl: string | null,
+  mutationControl: string | null,
+  mutationAttempted: boolean,
+): ExternalEvidence {
+  return {
+    action: ctx.action,
+    linkedin_account_id: ctx.linkedinAccountId,
+    action_attempt_id: ctx.actionAttemptId,
+    target_url: targetUrl,
+    browser_url: ctx.page.url() || null,
+    mutation_control: mutationControl,
+    mutation_attempted: mutationAttempted,
+    dry_run: ctx.dryRun,
+  };
+}
+
+/** A rejected final click is ambiguous: LinkedIn may have applied the mutation. */
+export async function finalMutationClick(
+  ctx: ActionContext,
+  targetUrl: string,
+  control: string,
+  click: () => Promise<void>,
+): Promise<void> {
+  try {
+    await click();
+  } catch (cause) {
+    throw new OutcomeUnknownError(
+      `final ${control} click did not return a confirmed result`,
+      evidence(ctx, targetUrl, control, true),
+      { cause },
+    );
+  }
 }
 
 /** jitter(base) => base..2*base, so pacing is never a fixed pattern (.docs/05 #8). */

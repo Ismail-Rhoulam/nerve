@@ -11,7 +11,7 @@
  */
 
 import { SELECTORS, TIMEOUTS } from "./selectors.js";
-import { jitter, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
+import { evidence, finalMutationClick, jitter, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
 
 export async function comment(ctx: ActionContext): Promise<ActionOutcome> {
   const postUrl = requireParam(ctx.params, "post_url");
@@ -28,18 +28,20 @@ export async function comment(ctx: ActionContext): Promise<ActionOutcome> {
   await box.pressSequentially(body, { delay: jitter(60) });
 
   if (ctx.dryRun) {
-    return outcome(postUrl, body, true);
+    return outcome(ctx, postUrl, body, true);
   }
 
-  await ctx.page.getByRole("button", { name: SELECTORS.postCommentButton }).first().click({
-    timeout: TIMEOUTS.action,
-  });
-  return outcome(postUrl, body, false);
+  const postButton = ctx.page.getByRole("button", { name: SELECTORS.postCommentButton }).first();
+  await finalMutationClick(ctx, postUrl, "post_comment", () =>
+    postButton.click({ timeout: TIMEOUTS.action }),
+  );
+  return outcome(ctx, postUrl, body, false);
 }
 
-function outcome(postUrl: string, body: string, dryRun: boolean): ActionOutcome {
+function outcome(ctx: ActionContext, postUrl: string, body: string, dryRun: boolean): ActionOutcome {
   return {
     result: { action: "comment", post_url: postUrl, comment_length: body.length, posted: !dryRun },
+    externalEvidence: evidence(ctx, postUrl, "post_comment", !dryRun),
     events: [
       {
         event_type: "comment_posted",

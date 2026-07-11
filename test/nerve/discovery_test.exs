@@ -43,7 +43,11 @@ defmodule Nerve.DiscoveryTest do
       "title" => "Head of Growth",
       "company" => "Acme",
       "location" => "Madrid, Spain",
-      "signal" => %{"type" => "commented", "source_url" => "https://www.linkedin.com/posts/abc", "detail" => nil}
+      "signal" => %{
+        "type" => "commented",
+        "source_url" => "https://www.linkedin.com/posts/abc",
+        "detail" => nil
+      }
     }
   end
 
@@ -66,7 +70,11 @@ defmodule Nerve.DiscoveryTest do
 
   test "respects the daily source cap", %{tenant: t} do
     {:ok, capped} =
-      Targeting.create_icp(t, %{name: "Capped", signals: %{"topics" => ["revops"]}, daily_source_cap: 1})
+      Targeting.create_icp(t, %{
+        name: "Capped",
+        signals: %{"topics" => ["revops"]},
+        daily_source_cap: 1
+      })
 
     stub_discover([candidate("x"), candidate("y"), candidate("z")])
 

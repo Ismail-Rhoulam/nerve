@@ -47,6 +47,22 @@ defmodule Nerve.LLM.HTTPAdapter do
     end
   end
 
+  @handoff_system """
+  Classify one inbound LinkedIn reply against tenant-configured handoff signals.
+  Return ONLY JSON with matched_signal_id (string or null), confidence (0..1),
+  and a short evidence explanation. Never invent a signal outside the supplied list.
+  """
+
+  @impl true
+  def classify_handoff(reply, signals) do
+    user = "Signals:\n#{Jason.encode!(signals)}\n\nInbound reply:\n#{reply}"
+
+    with {:ok, text} <- call(config()[:message_model], @handoff_system, user, max_tokens: 240),
+         {:ok, map} <- decode_json(text) do
+      {:ok, map}
+    end
+  end
+
   defp decode_json(text) do
     # Be tolerant of a model that wraps JSON in prose/fences: grab the first object.
     case Regex.run(~r/\{.*\}/s, text) do

@@ -22,7 +22,11 @@ defmodule NerveWeb.ProspectsLive do
       <:subtitle>Fit allocates the daily action budget; Warmth earns the message.</:subtitle>
     </.header>
 
-    <.table id="prospects" rows={@streams.prospects} row_click={fn {_id, p} -> JS.navigate(~p"/prospects/#{p.id}") end}>
+    <.table
+      id="prospects"
+      rows={@streams.prospects}
+      row_click={fn {_id, p} -> JS.navigate(~p"/prospects/#{p.id}") end}
+    >
       <:col :let={{_id, p}} label="Name">{p.full_name || "—"}</:col>
       <:col :let={{_id, p}} label="Company">{p.company_name || "—"}</:col>
       <:col :let={{_id, p}} label="Fit">

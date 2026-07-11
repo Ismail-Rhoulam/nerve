@@ -11,10 +11,11 @@ defmodule Nerve.Scheduler.ActionCapTest do
 
   test "daily cap of 30 holds under 100 concurrent reservations" do
     tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant)
 
     results =
       1..100
-      |> Task.async_stream(fn _ -> Scheduler.reserve(tenant.id, :follow) end,
+      |> Task.async_stream(fn _ -> Scheduler.reserve(tenant.id, account.id, :follow) end,
         max_concurrency: 40,
         timeout: 10_000
       )
@@ -22,13 +23,14 @@ defmodule Nerve.Scheduler.ActionCapTest do
 
     assert Enum.count(results, &(&1 == :ok)) == 30
     assert Enum.count(results, &(&1 == {:error, :daily_cap})) == 70
-    assert Scheduler.daily_remaining(tenant.id) == 0
+    assert Scheduler.daily_remaining(tenant.id, account.id) == 0
   end
 
   test "weekly connection sub-cap of 20 holds (and consumes daily budget)" do
     tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant)
 
-    results = for _ <- 1..25, do: Scheduler.reserve(tenant.id, :connection_request)
+    results = for _ <- 1..25, do: Scheduler.reserve(tenant.id, account.id, :connection_request)
 
     assert Enum.count(results, &(&1 == :ok)) == 20
     assert Enum.count(results, &(&1 == {:error, :weekly_cap})) == 5
@@ -36,22 +38,24 @@ defmodule Nerve.Scheduler.ActionCapTest do
 
   test "warm-up ramp caps a brand-new account well below 30" do
     # warmup started today → week-1 ramp = 5 actions/day.
-    tenant = tenant_fixture(%{warmup_started_on: Date.utc_today()})
+    tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant, %{warmup_started_on: Date.utc_today()})
 
-    results = for _ <- 1..10, do: Scheduler.reserve(tenant.id, :like)
+    results = for _ <- 1..10, do: Scheduler.reserve(tenant.id, account.id, :like)
     assert Enum.count(results, &(&1 == :ok)) == 5
   end
 
   test "spent budget is persisted durably so it survives a restart" do
     tenant = tenant_fixture()
-    for _ <- 1..30, do: Scheduler.reserve(tenant.id, :like)
-    assert Scheduler.daily_remaining(tenant.id) == 0
+    account = linkedin_account_fixture(tenant)
+    for _ <- 1..30, do: Scheduler.reserve(tenant.id, account.id, :like)
+    assert Scheduler.daily_remaining(tenant.id, account.id) == 0
 
     # The budget is in Postgres, not just in the GenServer — so a crash/deploy that
     # respawns the coordinator reloads the spent count and does not grant a fresh 30.
     counters =
       Nerve.Tenancy.with_tenant(tenant, fn ->
-        Nerve.Repo.get(Nerve.Scheduler.Counters, tenant.id)
+        Nerve.Repo.get(Nerve.Scheduler.Counters, account.id)
       end)
 
     assert counters.daily_count == 30

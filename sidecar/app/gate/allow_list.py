@@ -51,6 +51,7 @@ _BASE_CATEGORICAL: frozenset[str] = frozenset(
         "classification",
         "warmth_eligible",
         "priority",
+        "icp_version",
     }
 )
 
@@ -73,7 +74,7 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
     "fit_scored": {
         "numeric": {"fit_score_band", "employee_count", "revenue"},
         "categorical": set(_BASE_CATEGORICAL)
-        | {"industry_band", "seniority_band", "fit_band"},
+        | {"industry_band", "seniority_band", "fit_band", "icp_version"},
         "text": set(),
     },
     # --- Engagement sequence (warmth-earning, non-message) ------------------
@@ -182,6 +183,40 @@ ALLOW_LIST: dict[str, dict[str, set[str]]] = {
         "text": set(),
     },
 }
+
+# MVP lifecycle additions share the strict structural-only default. Producers
+# may send the base categorical fields, but no free text or raw numerics.
+for _event_type in {
+    "prospect_discovered",
+    "fit_qualified",
+    "fit_disqualified",
+    "warming_started",
+    "comment_reply_received",
+    "content_reaction_received",
+    "warmth_scored",
+    "message_generated",
+    "followup_sent",
+    "handoff_signal_detected",
+    "handoff_created",
+    "handoff_acknowledged",
+    "handoff_resolved",
+    "automation_paused",
+    "automation_resumed",
+    "opt_out",
+}:
+    ALLOW_LIST[_event_type] = {
+        "numeric": set(),
+        "categorical": set(_BASE_CATEGORICAL)
+        | {
+            "stage",
+            "status",
+            "signal_kind",
+            "confidence_band",
+            "resolution",
+            "pause_reason",
+        },
+        "text": set(),
+    }
 
 
 def check_allow_list(table: str, record: dict) -> None:

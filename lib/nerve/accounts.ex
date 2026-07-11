@@ -84,5 +84,11 @@ defmodule Nerve.Accounts do
     :ok
   end
 
+  @doc "Loads a user while enforcing the caller's tenant boundary."
+  @spec get_user!(Nerve.Tenancy.Tenant.t() | Ecto.UUID.t(), Ecto.UUID.t()) :: User.t()
+  def get_user!(tenant, user_id) do
+    Tenancy.with_tenant(tenant, fn -> Repo.get!(User, user_id) end)
+  end
+
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 end

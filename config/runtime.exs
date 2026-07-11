@@ -25,14 +25,16 @@ if config_env() != :test do
   config :nerve, Nerve.Crypto,
     global_tenant_key:
       System.get_env("NERVE_GLOBAL_TENANT_KEY") ||
-        (if config_env() == :dev,
-           do: "dev-global-tenant-hmac-key-not-for-production",
-           else: raise("NERVE_GLOBAL_TENANT_KEY is required in production")),
+        if(config_env() == :dev,
+          do: "dev-global-tenant-hmac-key-not-for-production",
+          else: raise("NERVE_GLOBAL_TENANT_KEY is required in production")
+        ),
     cloak_key:
       System.get_env("NERVE_CLOAK_KEY") ||
-        (if config_env() == :dev,
-           do: "0000000000000000000000000000000000000000000=",
-           else: raise("NERVE_CLOAK_KEY is required in production (base64-encoded 32 bytes)"))
+        if(config_env() == :dev,
+          do: "0000000000000000000000000000000000000000000=",
+          else: raise("NERVE_CLOAK_KEY is required in production (base64-encoded 32 bytes)")
+        )
 end
 
 if config_env() == :dev do
@@ -55,6 +57,15 @@ if config_env() == :test do
 end
 
 if config_env() == :prod do
+  email_delivery_url = System.fetch_env!("EMAIL_DELIVERY_URL")
+  email_delivery_token = System.fetch_env!("EMAIL_DELIVERY_TOKEN")
+
+  config :nerve, :notification_email_adapter, Nerve.Notifications.HTTPEmailAdapter
+
+  config :nerve, Nerve.Notifications.HTTPEmailAdapter,
+    url: email_delivery_url,
+    token: email_delivery_token
+
   app_url =
     System.get_env("DATABASE_URL") ||
       raise "DATABASE_URL (nerve_app role) is required in production"
@@ -91,7 +102,8 @@ if config_env() == :prod do
     proxy_gateway_url: System.get_env("PROXY_GATEWAY_URL") || "http://127.0.0.1:8003",
     # Discovery egresses through a SEPARATE rotating-residential proxy, never the
     # per-user warming IP (.docs/06). Falls back to the gateway if unset.
-    sourcing_proxy_url: System.get_env("SOURCING_PROXY_URL") || System.get_env("PROXY_GATEWAY_URL")
+    sourcing_proxy_url:
+      System.get_env("SOURCING_PROXY_URL") || System.get_env("PROXY_GATEWAY_URL")
 
   # LLM API — the one external software dependency. Two pipelines, two models
   # (cheap for comments, expensive for messages — .docs/06 cost discipline).

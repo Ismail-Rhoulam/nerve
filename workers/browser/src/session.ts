@@ -176,6 +176,9 @@ export async function checkSessionHealth(page: PageLike): Promise<SessionHealth>
   if (/\/(checkpoint|challenge)(\/|\?|$)/.test(url)) {
     return "challenged";
   }
+  if (/\/(restricted|account-restricted|account\/restricted)(\/|\?|$)/.test(url)) {
+    return "restricted";
+  }
   if (/\/(login|uas\/login|authwall|signup)(\/|\?|$)/.test(url)) {
     return "expired";
   }

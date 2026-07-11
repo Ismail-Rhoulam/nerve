@@ -42,11 +42,17 @@ defmodule NerveWeb.OnboardingLive do
       {:ok, _icp} ->
         {:noreply,
          socket
-         |> put_flash(:info, "ICP saved — Nerve will start finding matching suspects from your signals.")
+         |> put_flash(
+           :info,
+           "ICP saved — Nerve will start finding matching suspects from your signals."
+         )
          |> assign(existing: Targeting.list_active(tenant), form: to_form(%{}, as: "icp"))}
 
       {:error, changeset} ->
-        {:noreply, socket |> put_flash(:error, error_summary(changeset)) |> assign(form: to_form(changeset, as: "icp"))}
+        {:noreply,
+         socket
+         |> put_flash(:error, error_summary(changeset))
+         |> assign(form: to_form(changeset, as: "icp"))}
     end
   end
 
@@ -55,28 +61,74 @@ defmodule NerveWeb.OnboardingLive do
     ~H"""
     <.header>
       Define your ICP
-      <:subtitle>Who to target (fit) and where to find them (signals). Nerve sources suspects from these.</:subtitle>
+      <:subtitle>
+        Who to target (fit) and where to find them (signals). Nerve sources suspects from these.
+      </:subtitle>
     </.header>
 
     <.form for={@form} phx-submit="save" class="mt-6 grid gap-6 lg:grid-cols-2">
       <div class="space-y-4">
         <h3 class="text-sm font-semibold text-zinc-700">Who — fit filters</h3>
         <.input field={@form[:name]} label="Campaign name" required />
-        <.input field={@form[:titles]} label="Target titles (comma-separated)" placeholder="Head of Growth, VP Marketing, CMO" />
-        <.input field={@form[:seniority]} type="select" label="Minimum seniority"
-          prompt="Any" options={[{"C-level / owner", "c_level"}, {"VP", "vp"}, {"Director", "director"}, {"Manager", "manager"}, {"IC", "ic"}]} />
-        <.input field={@form[:industries]} label="Industries (comma-separated)" placeholder="SaaS, Fintech" />
+        <.input
+          field={@form[:titles]}
+          label="Target titles (comma-separated)"
+          placeholder="Head of Growth, VP Marketing, CMO"
+        />
+        <.input
+          field={@form[:seniority]}
+          type="select"
+          label="Minimum seniority"
+          prompt="Any"
+          options={[
+            {"C-level / owner", "c_level"},
+            {"VP", "vp"},
+            {"Director", "director"},
+            {"Manager", "manager"},
+            {"IC", "ic"}
+          ]}
+        />
+        <.input
+          field={@form[:industries]}
+          label="Industries (comma-separated)"
+          placeholder="SaaS, Fintech"
+        />
         <.input field={@form[:geos]} label="Geographies (comma-separated)" placeholder="Spain, UK" />
-        <.input field={@form[:company_size_bands]} label="Company size bands (comma-separated)" placeholder="11–50, 51–200" />
+        <.input
+          field={@form[:company_size_bands]}
+          label="Company size bands (comma-separated)"
+          placeholder="11–50, 51–200"
+        />
       </div>
 
       <div class="space-y-4">
         <h3 class="text-sm font-semibold text-zinc-700">Where — signal sources</h3>
-        <p class="text-xs text-zinc-500">Nerve harvests people <em>engaging</em> with these — warmer than a cold title list.</p>
-        <.input field={@form[:post_urls]} type="textarea" rows="2" label="Seed post URLs (one per line)" />
-        <.input field={@form[:account_urls]} type="textarea" rows="2" label="Seed account/company URLs (one per line)" />
-        <.input field={@form[:topics]} label="Topics / keywords (comma-separated)" placeholder="product-led growth, RevOps" />
-        <.input field={@form[:daily_source_cap]} type="number" label="Max new suspects / day" value="25" />
+        <p class="text-xs text-zinc-500">
+          Nerve harvests people <em>engaging</em> with these — warmer than a cold title list.
+        </p>
+        <.input
+          field={@form[:post_urls]}
+          type="textarea"
+          rows="2"
+          label="Seed post URLs (one per line)"
+        />
+        <.input
+          field={@form[:account_urls]}
+          type="textarea"
+          rows="2"
+          label="Seed account/company URLs (one per line)"
+        />
+        <.input
+          field={@form[:topics]}
+          label="Topics / keywords (comma-separated)"
+          placeholder="product-led growth, RevOps"
+        />
+        <.input
+          field={@form[:daily_source_cap]}
+          type="number"
+          label="Max new suspects / day"
+          value="25"
+        />
         <.button type="submit" class="w-full justify-center">Save ICP &amp; start sourcing</.button>
       </div>
     </.form>

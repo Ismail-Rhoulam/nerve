@@ -15,7 +15,12 @@ defmodule Nerve.WorkflowsTest do
 
   defp stub_browser_ok do
     Req.Test.stub(Nerve.BrowserOps, fn conn ->
-      Req.Test.json(conn, %{"ok" => true, "session_health" => "ok", "result" => %{}, "events" => []})
+      Req.Test.json(conn, %{
+        "ok" => true,
+        "session_health" => "ok",
+        "result" => %{},
+        "events" => []
+      })
     end)
   end
 
@@ -44,8 +49,14 @@ defmodule Nerve.WorkflowsTest do
     assert step(t, p.id) == "wait_warmth"
   end
 
-  test "an eligible prospect reaches outreach, pauses, and resumes only on approval", %{tenant: t, user: u, prospect: p} do
-    {:ok, p} = Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 55})
+  test "an eligible prospect reaches outreach, pauses, and resumes only on approval", %{
+    tenant: t,
+    user: u,
+    prospect: p
+  } do
+    {:ok, p} =
+      Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 55})
+
     {:ok, _} = Prospects.update_lifecycle(t, p, %{connected: true})
     {:ok, _} = Workflows.ensure_state(t, p)
 

@@ -6,6 +6,8 @@ config :nerve,
   ecto_repos: [Nerve.Repo],
   generators: [timestamp_type: :utc_datetime_usec, binary_id: true]
 
+config :nerve, :notification_email_adapter, Nerve.Notifications.LogEmailAdapter
+
 # --- Endpoint ---------------------------------------------------------------
 config :nerve, NerveWeb.Endpoint,
   url: [host: "localhost"],
@@ -33,16 +35,19 @@ config :nerve, Oban,
   plugins: [
     {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
     # Daily action-cap window reset + warmth recompute cron (.docs/05, .docs/04).
-    {Oban.Plugins.Cron,
-     # Cap reset runs HOURLY (not one UTC tick): the ActionCap rolls on each
-     # tenant's LOCAL midnight, so an hourly backstop lands on the right midnight
-     # for every timezone (.docs/05, oban-setup-cron-rate-limiting).
-     crontab: [
-       {"0 * * * *", Nerve.Scheduler.Jobs.ResetDailyCaps},
-       {"*/15 * * * *", Nerve.Scoring.Jobs.RecomputeWarmth},
-       # Daily, low-volume suspect discovery per active ICP (.docs/06 sourcing).
-       {"0 9 * * *", Nerve.Discovery.Jobs.RunDiscovery}
-     ]}
+    {
+      Oban.Plugins.Cron,
+      # Cap reset runs HOURLY (not one UTC tick): the ActionCap rolls on each
+      # tenant's LOCAL midnight, so an hourly backstop lands on the right midnight
+      # for every timezone (.docs/05, oban-setup-cron-rate-limiting).
+      crontab: [
+        {"0 * * * *", Nerve.Scheduler.Jobs.ResetDailyCaps},
+        {"*/15 * * * *", Nerve.Scoring.Jobs.RecomputeWarmth},
+        {"*/5 * * * *", Nerve.Inbox.SyncWorker},
+        # Daily, low-volume suspect discovery per active ICP (.docs/06 sourcing).
+        {"0 9 * * *", Nerve.Discovery.Jobs.RunDiscovery}
+      ]
+    }
   ]
 
 # --- Assets -----------------------------------------------------------------

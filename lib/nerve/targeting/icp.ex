@@ -21,8 +21,14 @@ defmodule Nerve.Targeting.ICP do
     field :tenant_id, :binary_id
     field :name, :string
     field :status, :string, default: "active"
+    field :profile_id, :binary_id
+    field :version, :integer, default: 1
+    field :active, :boolean, default: true
     field :targeting, :map, default: %{}
     field :signals, :map, default: %{}
+    field :fit_weights, :map, default: %{}
+    field :fit_threshold, :integer, default: 70
+    field :exclusions, :map, default: %{}
     field :daily_source_cap, :integer, default: 25
     field :sourcing_session_id, :string
     field :last_sourced_at, :utc_datetime_usec
@@ -37,13 +43,22 @@ defmodule Nerve.Targeting.ICP do
       :tenant_id,
       :name,
       :status,
+      :profile_id,
+      :version,
+      :active,
       :targeting,
       :signals,
+      :fit_weights,
+      :fit_threshold,
+      :exclusions,
       :daily_source_cap,
       :sourcing_session_id
     ])
     |> validate_required([:tenant_id, :name])
     |> validate_inclusion(:status, @statuses)
+    |> validate_number(:version, greater_than: 0)
+    |> validate_number(:fit_threshold, greater_than_or_equal_to: 0, less_than_or_equal_to: 100)
+    |> validate_weights()
     |> validate_number(:daily_source_cap, greater_than: 0, less_than_or_equal_to: 200)
     |> validate_has_signal_source()
   end
@@ -56,6 +71,24 @@ defmodule Nerve.Targeting.ICP do
 
     if any?,
       do: changeset,
-      else: add_error(changeset, :signals, "needs at least one source (post_urls, account_urls, or topics)")
+      else:
+        add_error(
+          changeset,
+          :signals,
+          "needs at least one source (post_urls, account_urls, or topics)"
+        )
+  end
+
+  defp validate_weights(changeset) do
+    allowed =
+      ~w(role_match company_size_in_band industry_match geo_lang_match seniority activity_level intent_signals)
+
+    weights = get_field(changeset, :fit_weights) || %{}
+
+    Enum.reduce(weights, changeset, fn {key, value}, acc ->
+      if key in allowed and is_integer(value) and value >= 0 and value <= 100,
+        do: acc,
+        else: add_error(acc, :fit_weights, "contains an invalid signal or weight")
+    end)
   end
 end

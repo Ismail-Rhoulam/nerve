@@ -80,7 +80,10 @@ defmodule NerveWeb.CoreComponents do
   attr :prompt, :string, default: nil
   attr :options, :list, default: []
   attr :multiple, :boolean, default: false
-  attr :rest, :global, include: ~w(autocomplete disabled min max readonly required rows step placeholder)
+
+  attr :rest, :global,
+    include: ~w(autocomplete disabled min max readonly required rows step placeholder)
+
   slot :inner_block
 
   def input(%{field: %Phoenix.HTML.FormField{} = field} = assigns) do
@@ -208,6 +211,7 @@ defmodule NerveWeb.CoreComponents do
   attr :row_id, :any, default: nil
   attr :row_click, :any, default: nil
   attr :row_item, :any, default: &Function.identity/1
+
   slot :col, required: true do
     attr :label, :string
   end

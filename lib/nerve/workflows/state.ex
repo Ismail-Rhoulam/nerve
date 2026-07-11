@@ -1,40 +1,60 @@
 defmodule Nerve.Workflows.State do
-  @moduledoc "Durable per-prospect workflow state (private to Workflows)."
   use Ecto.Schema
   import Ecto.Changeset
 
-  # The engagement sequence (.docs/04 §3) plus terminal states. There is no auto
-  # "comment" stage — comments are human-initiated (a human picks the post) and
-  # posted only through the approval gate, never auto-dispatched.
-  @stages ~w(follow like connect wait_warmth outreach outreach_send done sql frozen)
+  @stages ~w(follow like comment connect wait_warmth outreach outreach_send followup_wait done frozen handed_off)
+  @owners ~w(automation human)
 
   @primary_key {:prospect_id, :binary_id, autogenerate: false}
   schema "workflow_states" do
     field :tenant_id, :binary_id
+    field :linkedin_account_id, :binary_id
+    field :campaign_id, :binary_id
+    field :conversation_id, :binary_id
     field :stage, :string, default: "follow"
     field :next_action_at, :utc_datetime_usec
     field :paused, :boolean, default: false
     field :paused_reason, :string
     field :pending_draft_id, :binary_id
     field :attempts, :integer, default: 0
+    field :owner_type, :string, default: "automation"
+    field :action_generation, :integer, default: 0
+    field :current_action_attempt_id, :binary_id
+    field :target_intelligence_id, :binary_id
+    field :lock_version, :integer, default: 1
     timestamps(type: :utc_datetime_usec)
   end
-
-  def stages, do: @stages
 
   def changeset(state, attrs) do
     state
     |> cast(attrs, [
       :prospect_id,
       :tenant_id,
+      :linkedin_account_id,
+      :campaign_id,
+      :conversation_id,
       :stage,
       :next_action_at,
       :paused,
       :paused_reason,
       :pending_draft_id,
-      :attempts
+      :attempts,
+      :owner_type,
+      :action_generation,
+      :current_action_attempt_id,
+      :target_intelligence_id
     ])
-    |> validate_required([:prospect_id, :tenant_id, :stage])
+    |> validate_required([
+      :prospect_id,
+      :tenant_id,
+      :linkedin_account_id,
+      :campaign_id,
+      :conversation_id,
+      :stage,
+      :owner_type
+    ])
     |> validate_inclusion(:stage, @stages)
+    |> validate_inclusion(:owner_type, @owners)
+    |> optimistic_lock(:lock_version)
   end
 end

@@ -28,7 +28,9 @@ defmodule Nerve.Workflows.Supervisor do
       try do
         Nerve.Workflows.rehydrate_all()
       rescue
-        e -> require Logger; Logger.warning("workflow rehydrate skipped: #{inspect(e)}")
+        e ->
+          require Logger
+          Logger.warning("workflow rehydrate skipped: #{inspect(e)}")
       end
     end
 

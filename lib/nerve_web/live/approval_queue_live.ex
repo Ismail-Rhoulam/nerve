@@ -61,7 +61,10 @@ defmodule NerveWeb.ApprovalQueueLive do
       <div :for={{dom_id, draft} <- @streams.drafts} id={dom_id}>
         <.draft_card draft={draft} />
       </div>
-      <div id="queue-empty" class="hidden only:block rounded-lg border border-dashed border-zinc-300 p-8 text-center text-zinc-500">
+      <div
+        id="queue-empty"
+        class="hidden only:block rounded-lg border border-dashed border-zinc-300 p-8 text-center text-zinc-500"
+      >
         No drafts awaiting approval.
       </div>
     </div>
@@ -88,7 +91,12 @@ defmodule NerveWeb.ApprovalQueueLive do
         ><%= @draft.body %></textarea>
         <div class="mt-2 flex gap-2">
           <.button type="submit">Approve</.button>
-          <.button type="button" phx-click="reject" phx-value-id={@draft.id} class="bg-rose-600 hover:bg-rose-500">
+          <.button
+            type="button"
+            phx-click="reject"
+            phx-value-id={@draft.id}
+            class="bg-rose-600 hover:bg-rose-500"
+          >
             Reject
           </.button>
         </div>

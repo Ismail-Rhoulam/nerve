@@ -8,12 +8,12 @@ defmodule Nerve.Scheduler.Jobs.ResetDailyCaps do
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 1
 
-  alias Nerve.{Tenancy, Scheduler}
+  alias Nerve.{Tenancy, LinkedIn, Scheduler}
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
-    for tenant <- Tenancy.list_active() do
-      Scheduler.daily_remaining(tenant.id)
+    for tenant <- Tenancy.list_active(), account <- LinkedIn.list_accounts(tenant) do
+      Scheduler.daily_remaining(tenant.id, account.id)
     end
 
     :ok

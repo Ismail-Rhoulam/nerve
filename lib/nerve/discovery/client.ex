@@ -20,12 +20,23 @@ defmodule Nerve.Discovery.Client do
     }
 
     case Req.post(req, url: "/discover", json: body) do
-      {:ok, %Req.Response{status: 200, body: %{"ok" => true} = b}} -> {:ok, b}
-      {:ok, %Req.Response{status: 200, body: %{"ok" => false} = b}} -> {:error, {:reauth_required, b["session_health"]}}
-      {:ok, %Req.Response{status: 422, body: b}} -> {:error, {:invalid_request, b}}
-      {:ok, %Req.Response{status: 502, body: b}} -> {:error, {:action_failed, b}}
-      {:ok, %Req.Response{status: s, body: b}} -> {:error, {:http, s, b}}
-      {:error, reason} -> {:error, reason}
+      {:ok, %Req.Response{status: 200, body: %{"ok" => true} = b}} ->
+        {:ok, b}
+
+      {:ok, %Req.Response{status: 200, body: %{"ok" => false} = b}} ->
+        {:error, {:reauth_required, b["session_health"]}}
+
+      {:ok, %Req.Response{status: 422, body: b}} ->
+        {:error, {:invalid_request, b}}
+
+      {:ok, %Req.Response{status: 502, body: b}} ->
+        {:error, {:action_failed, b}}
+
+      {:ok, %Req.Response{status: s, body: b}} ->
+        {:error, {:http, s, b}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

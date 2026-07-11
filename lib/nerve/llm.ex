@@ -20,6 +20,8 @@ defmodule Nerve.LLM do
               {:ok, String.t()} | {:error, term()}
   @callback classify_fit(profile :: map(), targeting :: map()) ::
               {:ok, map()} | {:error, term()}
+  @callback classify_handoff(reply :: String.t(), signals :: [map()]) ::
+              {:ok, map()} | {:error, term()}
 
   @spec draft_comment(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def draft_comment(post_content, opts \\ []), do: adapter().draft_comment(post_content, opts)
@@ -34,6 +36,9 @@ defmodule Nerve.LLM do
   """
   @spec classify_fit(map(), map()) :: {:ok, map()} | {:error, term()}
   def classify_fit(profile, targeting), do: adapter().classify_fit(profile, targeting)
+
+  @doc "Classifies an inbound reply against tenant-configured handoff signals."
+  def classify_handoff(reply, signals), do: adapter().classify_handoff(reply, signals)
 
   defp adapter, do: Application.fetch_env!(:nerve, __MODULE__)[:adapter]
 end

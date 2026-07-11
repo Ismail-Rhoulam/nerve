@@ -37,7 +37,15 @@ defmodule Nerve.Outreach.Draft do
   @doc false
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:tenant_id, :prospect_id, :kind, :body, :context_ref, :variant_id, :generated_by])
+    |> cast(attrs, [
+      :tenant_id,
+      :prospect_id,
+      :kind,
+      :body,
+      :context_ref,
+      :variant_id,
+      :generated_by
+    ])
     |> validate_required([:tenant_id, :prospect_id, :kind, :body])
     |> validate_inclusion(:kind, @kinds)
     |> put_change(:status, "pending")

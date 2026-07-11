@@ -6,7 +6,7 @@
  */
 
 import { SELECTORS, TIMEOUTS } from "./selectors.js";
-import { navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
+import { evidence, finalMutationClick, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
 
 export async function like(ctx: ActionContext): Promise<ActionOutcome> {
   const postUrl = requireParam(ctx.params, "post_url");
@@ -19,16 +19,17 @@ export async function like(ctx: ActionContext): Promise<ActionOutcome> {
   }
 
   if (ctx.dryRun) {
-    return outcome(postUrl, true);
+    return outcome(ctx, postUrl, true);
   }
 
-  await likeBtn.click({ timeout: TIMEOUTS.action });
-  return outcome(postUrl, false);
+  await finalMutationClick(ctx, postUrl, "like", () => likeBtn.click({ timeout: TIMEOUTS.action }));
+  return outcome(ctx, postUrl, false);
 }
 
-function outcome(postUrl: string, dryRun: boolean): ActionOutcome {
+function outcome(ctx: ActionContext, postUrl: string, dryRun: boolean): ActionOutcome {
   return {
     result: { action: "like", post_url: postUrl, clicked: !dryRun },
+    externalEvidence: evidence(ctx, postUrl, "like", !dryRun),
     events: [{ event_type: "post_liked", payload: { post_url: postUrl, dry_run: dryRun } }],
   };
 }

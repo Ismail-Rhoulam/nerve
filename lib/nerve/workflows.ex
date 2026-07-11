@@ -1,16 +1,5 @@
 defmodule Nerve.Workflows do
-  @moduledoc """
-  The OTP prospect-workflow engine (.docs/02, .docs/04 §3). One supervised process
-  per active prospect drives the engagement sequence:
-
-      follow → like → connect → wait_warmth → outreach(draft, PAUSE) → send → done
-
-  Durable waits live in Oban (the alarm clock), not Process timers; the stage lives
-  in `workflow_states` so a crash/deploy rehydrates exactly. Every action passes the
-  central window + cap gates (Scheduler) before BrowserOps. The sequence is strict —
-  a cold profile is never skipped ahead regardless of Fit. Comments stay human-
-  initiated (a human picks the post); messages pause for human approval.
-  """
+  @moduledoc "Durable, campaign-bound prospect workflows for automated warming and outbound."
   use Boundary,
     deps: [
       Nerve,
@@ -21,41 +10,66 @@ defmodule Nerve.Workflows do
       Nerve.Outreach,
       Nerve.BrowserOps,
       Nerve.Scheduler,
-      Nerve.Pilot
+      Nerve.LinkedIn,
+      Nerve.Campaigns,
+      Nerve.Conversations,
+      Nerve.LLM
     ],
     exports: [Supervisor, ActionWorker]
 
-  require Logger
-  alias Nerve.{Repo, Tenancy, Prospects, Scoring, Outreach, BrowserOps, Scheduler, Pilot}
+  import Ecto.Query
+
+  alias Nerve.{
+    Repo,
+    Tenancy,
+    Prospects,
+    Scoring,
+    Outreach,
+    BrowserOps,
+    Scheduler,
+    LinkedIn,
+    Campaigns,
+    Conversations,
+    LLM
+  }
+
   alias Nerve.Tenancy.Tenant
-  alias Nerve.Prospects.Prospect
+  alias Nerve.Prospects.{Prospect, Intelligence}
+  alias Nerve.Campaigns.Campaign
   alias Nerve.Workflows.{State, ProspectServer, ActionWorker}
 
   @cadence_min_days 3
   @cadence_max_days 5
   @warmth_recheck_seconds 6 * 3600
+  @terminal_stages ~w(done frozen handed_off)
 
-  # --- Lifecycle -------------------------------------------------------------
+  def start_campaign_prospect(
+        %Tenant{} = tenant,
+        %Campaign{status: "active"} = campaign,
+        %Prospect{} = prospect
+      ) do
+    account = LinkedIn.get_account!(tenant, campaign.linkedin_account_id)
 
-  @doc "Starts (or re-attaches) the supervised workflow process for a prospect."
-  @spec start_prospect(Tenant.t(), Prospect.t()) :: {:ok, pid()} | {:error, term()}
-  def start_prospect(%Tenant{} = tenant, %Prospect{} = prospect) do
-    {:ok, _state} = ensure_state(tenant, prospect)
-
-    case DynamicSupervisor.start_child(
-           Nerve.Workflows.DynamicSupervisor,
-           {ProspectServer, {tenant.id, prospect.id}}
-         ) do
-      {:ok, pid} -> {:ok, pid}
-      {:error, {:already_started, pid}} -> {:ok, pid}
-      other -> other
+    with :ok <- startable(account, prospect),
+         {:ok, conversation} <-
+           Conversations.get_or_create(tenant, %{
+             prospect_id: prospect.id,
+             campaign_id: campaign.id,
+             linkedin_account_id: account.id
+           }),
+         {:ok, state} <- ensure_state(tenant, campaign, conversation, prospect),
+         {:ok, _pid} <- start_process(tenant, prospect),
+         {:ok, _job} <- replace_next(tenant.id, prospect.id, 0) do
+      {:ok, state}
     end
   end
 
-  @doc "Boot-time re-spawn: restart a process per active, non-terminal workflow (.docs/02)."
+  def start_campaign_prospect(_tenant, %Campaign{}, _prospect), do: {:error, :campaign_not_active}
+
+  def start_prospect(_tenant, _prospect), do: {:error, :campaign_required}
+
   def rehydrate_all do
-    for tenant <- Tenancy.list_active(),
-        state <- active_states(tenant) do
+    for tenant <- Tenancy.list_active(), state <- active_states(tenant) do
       DynamicSupervisor.start_child(
         Nerve.Workflows.DynamicSupervisor,
         {ProspectServer, {tenant.id, state.prospect_id}}
@@ -65,149 +79,302 @@ defmodule Nerve.Workflows do
     :ok
   end
 
-  @doc "Enqueues the next durable action tick for a prospect (jittered, never a Process timer)."
   def enqueue_next(tenant_id, prospect_id, delay_seconds) do
-    base = DateTime.add(DateTime.utc_now(), delay_seconds, :second)
-
     %{prospect_id: prospect_id, tenant_id: tenant_id}
-    |> ActionWorker.new(scheduled_at: base)
+    |> ActionWorker.new(scheduled_at: DateTime.add(DateTime.utc_now(), delay_seconds, :second))
     |> Oban.insert()
   end
 
-  # --- State persistence (RLS-scoped) ---------------------------------------
+  def get_state(%Tenant{} = tenant, prospect_id),
+    do: Tenancy.with_tenant(tenant, fn -> Repo.get(State, prospect_id) end)
 
-  @spec ensure_state(Tenant.t(), Prospect.t()) :: {:ok, State.t()}
-  def ensure_state(%Tenant{} = tenant, %Prospect{} = prospect) do
+  def run_step(%Tenant{} = tenant, %Prospect{} = prospect, %State{} = state) do
+    if state.owner_type == "human" or state.paused do
+      {:cancel, "workflow is not automation-owned"}
+    else
+      execute_plan(tenant, prospect, state, stage_plan(prospect, state))
+    end
+  end
+
+  def stop_for_handoff!(%Tenant{} = _tenant, prospect_id) do
+    state = Repo.one(from s in State, where: s.prospect_id == ^prospect_id, lock: "FOR UPDATE")
+
+    if state do
+      state
+      |> State.changeset(%{
+        owner_type: "human",
+        stage: "handed_off",
+        paused: true,
+        paused_reason: "handoff",
+        next_action_at: nil
+      })
+      |> Repo.update!()
+
+      delete_pending_jobs(prospect_id)
+    end
+
+    :ok
+  end
+
+  def resume_after_handoff(%Tenant{} = tenant, prospect_id) do
     Tenancy.with_tenant(tenant, fn ->
-      case Repo.get(State, prospect.id) do
+      case Repo.get(State, prospect_id) do
         nil ->
-          {:ok, state} =
-            %State{}
-            |> State.changeset(%{prospect_id: prospect.id, tenant_id: tenant.id, stage: "follow"})
-            |> Repo.insert()
-
-          {:ok, state}
+          {:error, :workflow_not_found}
 
         state ->
-          {:ok, state}
+          {:ok, updated} =
+            state
+            |> State.changeset(%{
+              owner_type: "automation",
+              stage: "followup_wait",
+              paused: false,
+              paused_reason: nil
+            })
+            |> Repo.update()
+
+          replace_next(tenant.id, prospect_id, 0)
+          {:ok, updated}
       end
     end)
   end
 
-  def get_state(%Tenant{} = tenant, prospect_id) do
-    Tenancy.with_tenant(tenant, fn -> Repo.get(State, prospect_id) end)
+  def resolve_handoff!(tenant, prospect_id, "resume") do
+    case resume_after_handoff(tenant, prospect_id) do
+      {:ok, _state} -> :ok
+      {:error, :workflow_not_found} -> :ok
+    end
   end
 
-  defp active_states(%Tenant{} = tenant) do
-    import Ecto.Query
-
-    Tenancy.with_tenant(tenant, fn ->
-      Repo.all(from s in State, where: s.stage not in ["done", "frozen", "sql"])
-    end)
-  end
-
-  defp update_state(%Tenant{} = tenant, %State{} = state, attrs) do
-    Tenancy.with_tenant(tenant, fn ->
-      {:ok, s} = state |> State.changeset(attrs) |> Repo.update()
-      s
-    end)
-  end
-
-  # --- The driver (called by the ActionWorker at execution time) ------------
-
-  @doc """
-  Runs the current stage for a prospect. The caller (ActionWorker) has already
-  confirmed the prospect is in-window and not paused. Returns `:ok` (handled,
-  possibly rescheduled), `{:cancel, reason}` (drop this tick), or `{:error, _}`
-  (let Oban retry with backoff).
-  """
-  @spec run_step(Tenant.t(), Prospect.t(), State.t()) :: :ok | {:cancel, String.t()} | {:error, term()}
-  def run_step(%Tenant{} = tenant, %Prospect{} = prospect, %State{} = state) do
-    case stage_plan(prospect, state) do
-      {:action, action, next_stage} ->
-        do_action(tenant, prospect, state, action, next_stage)
-
-      {:wait, seconds} ->
-        update_state(tenant, state, %{next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)})
-        enqueue_next(tenant.id, prospect.id, seconds)
+  def resolve_handoff!(_tenant, prospect_id, resolution) when resolution in ~w(freeze complete) do
+    case Repo.get(State, prospect_id) do
+      nil ->
         :ok
 
-      {:draft_and_pause, :message} ->
-        {:ok, draft} = Pilot.draft_message(tenant, prospect)
-        update_state(tenant, state, %{paused: true, paused_reason: "awaiting_message_approval", pending_draft_id: draft.id})
-        :ok
+      state ->
+        terminal = if resolution == "freeze", do: "frozen", else: "done"
 
-      :done ->
-        update_state(tenant, state, %{stage: "done"})
+        state
+        |> State.changeset(%{
+          stage: terminal,
+          paused: true,
+          paused_reason: "handoff_#{resolution}",
+          next_action_at: nil
+        })
+        |> Repo.update!()
+
         :ok
     end
   end
 
-  @doc """
-  Resumes a paused workflow when its pending draft is approved. Only an approved
-  message draft matching the pending id advances the workflow (the human gate).
-  """
   def resume_after_approval(%Tenant{} = tenant, prospect_id, draft) do
-    state = get_state(tenant, prospect_id)
+    case get_state(tenant, prospect_id) do
+      %State{paused: true, pending_draft_id: id} = state
+      when id == draft.id and draft.status == "approved" ->
+        update_state(tenant, state, %{paused: false, paused_reason: nil, stage: "outreach_send"})
+        replace_next(tenant.id, prospect_id, 0)
+        :ok
 
-    if state && state.paused && state.pending_draft_id == draft.id && draft.status == "approved" do
-      update_state(tenant, state, %{paused: false, paused_reason: nil, stage: "outreach_send"})
-      enqueue_next(tenant.id, prospect_id, 0)
+      _ ->
+        :ignore
+    end
+  end
+
+  defp execute_plan(tenant, prospect, state, {:action, action, next_stage}) do
+    account = LinkedIn.get_account!(tenant, state.linkedin_account_id)
+    campaign = Campaigns.get_campaign!(tenant, state.campaign_id)
+
+    with {:ok, params, intelligence_id} <-
+           dispatch_params(tenant, campaign, prospect, state, action),
+         :ok <- Scheduler.reserve(tenant.id, account.id, action),
+         {:ok, _result} <-
+           BrowserOps.dispatch(tenant, account, campaign, prospect, action, params,
+             idempotency_key: idempotency_key(state, action)
+           ) do
+      after_action(tenant, prospect, state, action, next_stage, intelligence_id)
       :ok
     else
-      :ignore
+      {:error, {:outcome_unknown, _attempt_id}} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "action_outcome_unknown"})
+        {:cancel, "action outcome requires reconciliation"}
+
+      {:error, {:reauth_required, _}} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
+        {:cancel, "LinkedIn session requires reauthentication"}
+
+      {:error, :account_unavailable} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
+
+        {:cancel, "LinkedIn account unavailable"}
+
+      {:error, cap} when cap in [:daily_cap, :weekly_cap] ->
+        schedule_state(tenant, state, seconds_to_tomorrow())
+        {:cancel, Atom.to_string(cap)}
+
+      {:error, reason} when reason in [:no_relevant_post, :no_commentable_post] ->
+        after_action(tenant, prospect, state, action, next_stage, nil)
+        :ok
+
+      {:error, {:failed_safe, _reason}} ->
+        update_state(tenant, state, %{
+          action_generation: state.action_generation + 1,
+          attempts: state.attempts + 1
+        })
+
+        {:error, :safe_dispatch_failure}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  # --- Stage machine ---------------------------------------------------------
-
-  # Strict sequence — never skip ahead on a cold profile (.docs/04 §3).
-  defp stage_plan(_prospect, %State{stage: "follow"}), do: {:action, :follow, "like"}
-  defp stage_plan(_prospect, %State{stage: "like"}), do: {:action, :like, "connect"}
-  defp stage_plan(_prospect, %State{stage: "connect"}), do: {:action, :connection_request, "wait_warmth"}
-
-  defp stage_plan(prospect, %State{stage: "wait_warmth"}) do
-    if Scoring.outreach_eligible?(prospect),
-      do: {:action, :__advance__, "outreach"},
-      else: {:wait, @warmth_recheck_seconds}
-  end
-
-  defp stage_plan(_prospect, %State{stage: "outreach"}), do: {:draft_and_pause, :message}
-  defp stage_plan(_prospect, %State{stage: "outreach_send"}), do: {:action, :message, "done"}
-  defp stage_plan(_prospect, %State{stage: _terminal}), do: :done
-
-  # A pure stage advance with no browser action (wait_warmth → outreach).
-  defp do_action(tenant, _prospect, state, :__advance__, next_stage) do
-    update_state(tenant, state, %{stage: next_stage})
-    enqueue_next(tenant.id, state.prospect_id, 0)
+  defp execute_plan(tenant, _prospect, state, {:wait, seconds}) do
+    schedule_state(tenant, state, seconds)
     :ok
   end
 
-  defp do_action(tenant, prospect, state, action, next_stage) do
-    case Scheduler.reserve(tenant.id, action) do
-      :ok ->
-        case BrowserOps.dispatch(tenant, prospect, action, %{profile_url: prospect.linkedin_url}) do
-          {:ok, :done} ->
-            after_action(tenant, prospect, state, action, next_stage)
-            :ok
+  defp execute_plan(tenant, prospect, state, {:outreach, campaign_id}) do
+    campaign = Campaigns.get_campaign!(tenant, campaign_id)
 
-          {:error, {:reauth_required, _health}} ->
-            update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
-            {:cancel, "session needs re-auth — paused for ops"}
+    case build_message(tenant, campaign, prospect) do
+      {:ok, body} when campaign.automation_policy == "automatic" ->
+        execute_plan(
+          tenant,
+          prospect,
+          state,
+          {:action_with_params, :message, "done",
+           %{profile_url: prospect.linkedin_url, message_body: body}}
+        )
 
-          {:error, _reason} ->
-            {:error, :dispatch_failed}
-        end
+      {:ok, body} ->
+        {:ok, draft} =
+          Outreach.create_draft(tenant, prospect, "message", body, %{generated_by: "llm"})
 
-      {:error, cap} ->
-        # Cap reached: don't fire, don't drop the workflow — reschedule for the next
-        # window so it resumes tomorrow (never fire late).
-        enqueue_next(tenant.id, prospect.id, seconds_to_tomorrow())
-        {:cancel, "#{cap} — rescheduled to next window"}
+        update_state(tenant, state, %{
+          paused: true,
+          paused_reason: "awaiting_message_approval",
+          pending_draft_id: draft.id
+        })
+
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp after_action(tenant, prospect, state, action, next_stage) do
+  defp execute_plan(tenant, prospect, state, {:action_with_params, action, next_stage, params}) do
+    account = LinkedIn.get_account!(tenant, state.linkedin_account_id)
+    campaign = Campaigns.get_campaign!(tenant, state.campaign_id)
+
+    with :ok <- Scheduler.reserve(tenant.id, account.id, action),
+         {:ok, _} <-
+           BrowserOps.dispatch(tenant, account, campaign, prospect, action, params,
+             idempotency_key: idempotency_key(state, action)
+           ) do
+      after_action(tenant, prospect, state, action, next_stage, nil)
+      :ok
+    else
+      {:error, {:outcome_unknown, _}} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "action_outcome_unknown"})
+        {:cancel, "message outcome requires reconciliation"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp execute_plan(tenant, _prospect, state, :done) do
+    update_state(tenant, state, %{stage: "done", next_action_at: nil})
+    :ok
+  end
+
+  defp stage_plan(_prospect, %State{stage: "follow"}), do: {:action, :follow, "like"}
+  defp stage_plan(_prospect, %State{stage: "like"}), do: {:action, :like, "comment"}
+  defp stage_plan(_prospect, %State{stage: "comment"}), do: {:action, :comment, "connect"}
+
+  defp stage_plan(_prospect, %State{stage: "connect"}),
+    do: {:action, :connection_request, "wait_warmth"}
+
+  defp stage_plan(prospect, %State{stage: "wait_warmth", campaign_id: campaign_id}) do
+    if Scoring.outreach_eligible?(prospect),
+      do: {:outreach, campaign_id},
+      else: {:wait, @warmth_recheck_seconds}
+  end
+
+  defp stage_plan(_prospect, %State{stage: "outreach_send"}), do: {:action, :message, "done"}
+  defp stage_plan(_prospect, %State{stage: "followup_wait"}), do: :done
+  defp stage_plan(_prospect, _state), do: :done
+
+  defp dispatch_params(_tenant, _campaign, prospect, _state, action)
+       when action in [:follow, :connection_request],
+       do: {:ok, %{profile_url: prospect.linkedin_url}, nil}
+
+  defp dispatch_params(tenant, _campaign, prospect, _state, :like) do
+    with %Intelligence{} = fact <- latest_post(tenant, prospect) do
+      {:ok, %{post_url: fact.source_url}, fact.id}
+    else
+      nil -> {:error, :no_relevant_post}
+    end
+  end
+
+  defp dispatch_params(tenant, campaign, prospect, _state, :comment) do
+    with %Intelligence{} = fact <- latest_post(tenant, prospect),
+         content when is_binary(content) <- fact.fact_data["content"],
+         {:ok, body} <- LLM.draft_comment(content, campaign_opts(campaign)) do
+      {:ok, %{post_url: fact.source_url, comment_body: body}, fact.id}
+    else
+      _ -> {:error, :no_commentable_post}
+    end
+  end
+
+  defp dispatch_params(tenant, _campaign, prospect, state, :message) do
+    draft = Outreach.get_draft!(tenant, state.pending_draft_id)
+
+    if draft.status == "approved",
+      do: {:ok, %{profile_url: prospect.linkedin_url, message_body: draft.body}, nil},
+      else: {:error, :message_not_approved}
+  end
+
+  defp latest_post(tenant, prospect) do
+    tenant
+    |> Prospects.list_intelligence(prospect)
+    |> Enum.find(&(&1.fact_type == "post" and is_binary(&1.source_url)))
+  end
+
+  defp build_message(tenant, campaign, prospect) do
+    intelligence =
+      tenant
+      |> Prospects.list_intelligence(prospect)
+      |> Enum.map(
+        &%{
+          type: &1.fact_type,
+          data: &1.fact_data,
+          source_type: &1.source_type,
+          captured_at: &1.captured_at
+        }
+      )
+
+    dossier = %{
+      first_name: prospect.full_name && List.first(String.split(prospect.full_name, " ")),
+      company: prospect.company_name,
+      title: prospect.title,
+      fit_score: prospect.fit_score,
+      fit_icp_version: prospect.fit_icp_version,
+      warmth_score: prospect.warmth_score,
+      intelligence: intelligence,
+      offer: campaign.offer,
+      voice: campaign.voice,
+      cta: campaign.cta
+    }
+
+    LLM.draft_message(dossier, campaign_opts(campaign))
+  end
+
+  defp campaign_opts(campaign),
+    do: [voice: campaign.voice, offer: campaign.offer, cta: campaign.cta]
+
+  defp after_action(tenant, prospect, state, action, next_stage, intelligence_id) do
     if action == :connection_request do
       Prospects.update_lifecycle(tenant, prospect, %{
         connection_sent_at: DateTime.utc_now(),
@@ -215,22 +382,122 @@ defmodule Nerve.Workflows do
       })
     end
 
-    if next_stage == "done" do
-      # The message was just sent — mark the draft dispatched (emits message_sent).
-      if state.pending_draft_id do
-        draft = Outreach.get_draft!(tenant, state.pending_draft_id)
-        Outreach.mark_dispatched(tenant, draft)
-      end
+    attrs = %{
+      stage: next_stage,
+      action_generation: state.action_generation + 1,
+      attempts: 0,
+      target_intelligence_id: intelligence_id
+    }
 
-      update_state(tenant, state, %{stage: "done", pending_draft_id: nil})
+    if next_stage in @terminal_stages do
+      update_state(tenant, state, Map.put(attrs, :next_action_at, nil))
     else
-      update_state(tenant, state, %{stage: next_stage})
-      enqueue_next(tenant.id, prospect.id, cadence_seconds())
+      seconds = cadence_seconds()
+
+      update_state(
+        tenant,
+        state,
+        Map.put(attrs, :next_action_at, DateTime.add(DateTime.utc_now(), seconds, :second))
+      )
+
+      replace_next(tenant.id, prospect.id, seconds)
     end
   end
 
-  # 3–5 days, randomized (.docs/04 §3: max 1 action / prospect / 3–5 days).
-  defp cadence_seconds, do: Enum.random(@cadence_min_days..@cadence_max_days) * 86_400
+  defp ensure_state(tenant, campaign, conversation, prospect) do
+    Tenancy.with_tenant(tenant, fn ->
+      attrs = %{
+        prospect_id: prospect.id,
+        tenant_id: tenant.id,
+        linkedin_account_id: campaign.linkedin_account_id,
+        campaign_id: campaign.id,
+        conversation_id: conversation.id,
+        stage: "follow",
+        owner_type: "automation"
+      }
 
+      case Repo.get(State, prospect.id) do
+        nil -> %State{} |> State.changeset(attrs) |> Repo.insert()
+        state -> {:ok, state}
+      end
+    end)
+  end
+
+  defp start_process(tenant, prospect) do
+    case DynamicSupervisor.start_child(
+           Nerve.Workflows.DynamicSupervisor,
+           {ProspectServer, {tenant.id, prospect.id}}
+         ) do
+      {:error, {:already_started, pid}} -> {:ok, pid}
+      result -> result
+    end
+  end
+
+  defp replace_next(tenant_id, prospect_id, delay_seconds) do
+    delete_pending_jobs(prospect_id)
+    enqueue_next(tenant_id, prospect_id, delay_seconds)
+  end
+
+  defp delete_pending_jobs(prospect_id) do
+    query =
+      Oban.Job.query(
+        worker: ActionWorker,
+        args: %{prospect_id: prospect_id},
+        state: ~w(scheduled available retryable suspended)
+      )
+
+    Oban.delete_all_jobs(query)
+    :ok
+  end
+
+  defp schedule_state(tenant, state, seconds) do
+    update_state(tenant, state, %{
+      next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
+    })
+
+    replace_next(tenant.id, state.prospect_id, seconds)
+  end
+
+  defp update_state(tenant, state, attrs) do
+    Tenancy.with_tenant(tenant, fn -> state |> State.changeset(attrs) |> Repo.update!() end)
+  end
+
+  defp active_states(tenant) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.all(from state in State, where: state.stage not in ^@terminal_stages)
+    end)
+  end
+
+  defp idempotency_key(state, action) do
+    :crypto.hash(
+      :sha256,
+      Enum.join(
+        [
+          state.linkedin_account_id,
+          state.prospect_id,
+          state.stage,
+          state.action_generation,
+          action
+        ],
+        ":"
+      )
+    )
+    |> Base.url_encode64(padding: false)
+  end
+
+  defp startable(account, prospect) do
+    cond do
+      account.status != "active" or account.health_status != "healthy" ->
+        {:error, :linkedin_account_unavailable}
+
+      (prospect.fit_score || 0) < (prospect.fit_threshold || 70) ->
+        {:error, :fit_not_qualified}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp cadence_seconds, do: Enum.random(@cadence_min_days..@cadence_max_days) * 86_400
   defp seconds_to_tomorrow, do: 12 * 3600 + Enum.random(0..21_600)
 end

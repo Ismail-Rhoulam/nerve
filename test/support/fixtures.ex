@@ -1,7 +1,7 @@
 defmodule Nerve.Fixtures do
   @moduledoc "Test fixtures for tenants, operators, and prospects."
 
-  alias Nerve.{Accounts, Tenancy, Prospects}
+  alias Nerve.{Accounts, LinkedIn, Tenancy, Prospects}
 
   def unique_slug, do: "ws-#{System.unique_integer([:positive])}"
 
@@ -25,6 +25,24 @@ defmodule Nerve.Fixtures do
       )
 
     user
+  end
+
+  def linkedin_account_fixture(tenant, attrs \\ %{}) do
+    {:ok, account} =
+      LinkedIn.create_account(
+        tenant,
+        Enum.into(attrs, %{
+          name: "Test account #{System.unique_integer([:positive])}",
+          session_state: ~s({"cookies":[]}),
+          proxy_url: "http://test-proxy.invalid:8000",
+          timezone: tenant.timezone,
+          status: "active",
+          health_status: "healthy",
+          warmup_started_on: Date.add(Date.utc_today(), -35)
+        })
+      )
+
+    account
   end
 
   def prospect_fixture(tenant, attrs \\ %{}) do

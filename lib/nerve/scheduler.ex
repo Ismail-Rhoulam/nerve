@@ -9,16 +9,16 @@ defmodule Nerve.Scheduler do
       warm-up ramp).
   """
   use Boundary,
-    deps: [Nerve, Nerve.Repo, Nerve.Tenancy],
+    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.LinkedIn],
     exports: [Supervisor, Window, ActionCap]
 
   alias Nerve.Scheduler.{ActionCap, Window}
 
   @doc "Atomic check-and-reserve of one action against the caps."
-  defdelegate reserve(tenant_id, type), to: ActionCap
+  defdelegate reserve(tenant_id, account_id, type), to: ActionCap
 
   @doc "Remaining daily action budget for a tenant."
-  defdelegate daily_remaining(tenant_id), to: ActionCap
+  defdelegate daily_remaining(tenant_id, account_id), to: ActionCap
 
   @doc "Business-hours window status for a tenant (or timezone)."
   defdelegate window_status(tenant_or_tz), to: Window, as: :status

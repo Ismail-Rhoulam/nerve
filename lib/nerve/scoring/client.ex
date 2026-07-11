@@ -5,13 +5,19 @@ defmodule Nerve.Scoring.Client do
   the deployed sidecar exactly: `/score/fit` and `/score/warmth`.
   """
 
-  @spec fit(map(), map() | nil) :: {:ok, map()} | {:error, term()}
-  def fit(features, weights \\ nil) do
-    body = %{features: features} |> maybe_put(:weights, weights)
+  @spec fit(map(), map() | nil, map() | nil, map() | nil) :: {:ok, map()} | {:error, term()}
+  def fit(features, weights \\ nil, thresholds \\ nil, exclusions \\ nil) do
+    body =
+      %{features: features}
+      |> maybe_put(:weights, weights)
+      |> maybe_put(:thresholds, thresholds)
+      |> maybe_put(:exclusions, exclusions)
+
     post("/score/fit", body)
   end
 
-  @spec warmth([map()], DateTime.t(), boolean(), integer() | nil) :: {:ok, map()} | {:error, term()}
+  @spec warmth([map()], DateTime.t(), boolean(), integer() | nil) ::
+          {:ok, map()} | {:error, term()}
   def warmth(events, %DateTime{} = now, connected, pending_days) do
     post("/score/warmth", %{
       events: events,

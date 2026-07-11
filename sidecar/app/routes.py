@@ -94,6 +94,8 @@ class FitFeatures(BaseModel):
 class FitRequest(BaseModel):
     features: FitFeatures
     weights: dict[str, int] | None = None
+    thresholds: dict[str, int] | None = None
+    exclusions: dict[str, list[Any]] | None = None
 
 
 class FitResponse(BaseModel):
@@ -106,13 +108,21 @@ class FitResponse(BaseModel):
 def score_fit(req: FitRequest, request: Request) -> FitResponse:
     """Score Fit. A per-tenant ``weights`` override re-weights declared signals."""
     base_scorer = request.app.state.fit_scorer
-    if req.weights:
+    if req.weights or req.thresholds:
         config: FitConfig = base_scorer.config.with_weight_overrides(req.weights)
+        config = config.with_threshold_overrides(req.thresholds)
         scorer = type(base_scorer)(config=config, version=base_scorer.version)
     else:
         scorer = base_scorer
 
-    result = scorer.score({"features": req.features.model_dump()})
+    features = req.features.model_dump()
+    if req.exclusions:
+        features["hard_filter_excluded"] = any(
+            features.get(key) in excluded_values
+            for key, excluded_values in req.exclusions.items()
+        )
+
+    result = scorer.score({"features": features})
     return FitResponse(
         fit_score=result.fit_score,
         band=result.band,

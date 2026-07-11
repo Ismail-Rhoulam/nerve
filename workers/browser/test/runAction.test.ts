@@ -16,6 +16,9 @@ function req(overrides: Record<string, unknown> = {}) {
   return ExecuteRequestSchema.parse({
     action: "like",
     user_id: "user-1",
+    linkedin_account_id: "linkedin-account-1",
+    action_attempt_id: "attempt-1",
+    idempotency_key: "linkedin-account-1:attempt-1",
     proxy_url: "http://puser:ppass@gw.example.com:8000",
     params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
     dry_run: false,
@@ -32,7 +35,13 @@ describe("runAction — re-auth routing (no action on a dead session)", () => {
 
     const res = await runAction(req(), { launcher, sessionPath });
 
-    expect(res).toEqual({ ok: false, session_health: "expired", reauth_required: true });
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      session_health: "expired",
+      reauth_required: true,
+      external_evidence: { mutation_attempted: false },
+    });
     expect(log.clicks).toBe(0); // mutated nothing
     expect(log.typed).toHaveLength(0);
     expect(log.storageSaves).toHaveLength(0); // did not persist a dead session
@@ -51,7 +60,12 @@ describe("runAction — re-auth routing (no action on a dead session)", () => {
       sessionPath,
     });
 
-    expect(res).toEqual({ ok: false, session_health: "challenged", reauth_required: true });
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      session_health: "challenged",
+      reauth_required: true,
+    });
     expect(log.clicks).toBe(0);
     expect(log.contextClosed).toBe(true);
     expect(log.browserClosed).toBe(true);
@@ -66,14 +80,20 @@ describe("runAction — happy path", () => {
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.session_health).toBe("ok");
+      expect(res.outcome).toBe("succeeded");
       expect(res.events[0]?.event_type).toBe("post_liked");
       expect(res.result.action).toBe("like");
       expect(res.result.clicked).toBe(true);
+      expect(res.external_evidence).toMatchObject({
+        action: "like",
+        mutation_control: "like",
+        mutation_attempted: true,
+      });
     }
     expect(log.clicks).toBe(1); // the single mutating click
     expect(log.storageSaves).toHaveLength(1);
     expect(log.storageSaves[0]?.indexedDB).toBe(true); // indexedDB opt-in on save
-    expect(log.storageSaves[0]?.path).toBe(sessionPath("user-1"));
+    expect(log.storageSaves[0]?.path).toBe(sessionPath("linkedin-account-1"));
     expect(log.contextClosed && log.browserClosed).toBe(true);
   });
 
@@ -108,25 +128,49 @@ describe("runAction — happy path", () => {
     expect(log.clicks).toBe(2); // box click + Post click
   });
 
-  it("pins the per-user proxy on the context (never shared)", async () => {
+  it("pins the per-account proxy and session on the context (never shared)", async () => {
     const { launcher, log } = makeMockLauncher();
     await runAction(req(), { launcher, sessionPath });
 
     expect(log.launchedWith?.proxy.server).toBe("http://gw.example.com:8000");
     expect(log.launchedWith?.proxy.username).toBe("puser");
     expect(log.newContextWith?.proxy?.server).toBe("http://gw.example.com:8000");
-    expect(log.newContextWith?.storageState).toBe(sessionPath("user-1"));
+    expect(log.newContextWith?.storageState).toBe(sessionPath("linkedin-account-1"));
   });
 });
 
 describe("runAction — action failure", () => {
-  it("propagates a thrown action error AFTER closing the browser", async () => {
+  it("reports a pre-click selector failure as failed_safe after closing", async () => {
     // Controls invisible => the action handler throws 'button not visible'.
     const { launcher, log } = makeMockLauncher({ controlsVisible: false });
 
-    await expect(runAction(req(), { launcher, sessionPath })).rejects.toThrow(/not visible/);
+    const res = await runAction(req(), { launcher, sessionPath });
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      external_evidence: { mutation_attempted: false },
+    });
     expect(log.contextClosed).toBe(true); // finally still ran
     expect(log.browserClosed).toBe(true);
     expect(log.storageSaves).toHaveLength(0); // never saved on failure
+  });
+
+  it("reports a failure after the final click as outcome_unknown and never failed_safe", async () => {
+    const { launcher, log } = makeMockLauncher({ failAfterClickNumber: 1 });
+
+    const res = await runAction(req(), { launcher, sessionPath });
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "outcome_unknown",
+      external_evidence: {
+        action: "like",
+        mutation_control: "like",
+        mutation_attempted: true,
+      },
+    });
+    expect(log.clicks).toBe(1);
+    expect(log.contextClosed && log.browserClosed).toBe(true);
+    expect(log.storageSaves).toHaveLength(0);
   });
 });

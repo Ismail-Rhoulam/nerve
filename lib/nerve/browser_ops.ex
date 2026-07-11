@@ -1,75 +1,200 @@
 defmodule Nerve.BrowserOps do
-  @moduledoc """
-  Dispatch of atomic LinkedIn actions to the Node Playwright worker pool (.docs/02).
-  All decisions stay in Elixir; the worker is thin. This module:
+  @moduledoc "Account-scoped, idempotent dispatch of atomic LinkedIn browser actions."
+  use Boundary,
+    deps: [
+      Nerve,
+      Nerve.Repo,
+      Nerve.Tenancy,
+      Nerve.Events,
+      Nerve.Prospects,
+      Nerve.LinkedIn,
+      Nerve.Campaigns,
+      Nerve.ActionAttempts
+    ],
+    exports: [Client]
 
-    * resolves the tenant's pinned proxy (ProxyControl) and meters usage;
-    * sends ONE atomic action and frees the slot;
-    * routes an expired/challenged session to re-auth (never acts on a dead session);
-    * emits the corresponding OUTBOUND event (tagged so it never inflates warmth);
-    * exposes the two shift-manager telemetry numbers (queue depth, slot utilization).
-  """
-  use Boundary, deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Events, Nerve.Prospects], exports: []
-
-  require Logger
-  alias Nerve.Events
+  alias Nerve.{Events, LinkedIn, ActionAttempts}
   alias Nerve.Tenancy.Tenant
+  alias Nerve.LinkedIn.LinkedInAccount
+  alias Nerve.Campaigns.Campaign
   alias Nerve.Prospects.Prospect
-  alias Nerve.BrowserOps.{Client, ProxyControl}
+  alias Nerve.BrowserOps.Client
 
-  # Action → its catalog-valid OUTBOUND event (profile_view has no catalog event).
-  # Comments and messages are deliberately ABSENT: `comment_posted` / `message_sent`
-  # are emitted only by `Outreach.mark_dispatched/2` AFTER the human approval gate —
-  # never from a bare action dispatch. So even a future stage that asked BrowserOps
-  # to "comment" could not post one without an approved draft.
   @action_events %{
     "follow" => "followed",
     "like" => "post_liked",
-    "connection_request" => "connection_sent"
+    "comment" => "comment_posted",
+    "connection_request" => "connection_sent",
+    "message" => "message_sent"
   }
 
-  @doc """
-  Dispatches one atomic action for `prospect`. Returns `{:ok, :done}`,
-  `{:error, {:reauth_required, health}}` (session dead — route to re-auth, NOT a
-  failed action), or `{:error, reason}` (transport/502 — let Oban retry).
-  """
-  @spec dispatch(Tenant.t(), Prospect.t(), atom() | String.t(), map(), keyword()) ::
-          {:ok, :done} | {:error, term()}
-  def dispatch(%Tenant{} = tenant, %Prospect{} = prospect, action, params \\ %{}, opts \\ []) do
+  @spec dispatch(
+          Tenant.t(),
+          LinkedInAccount.t(),
+          Campaign.t(),
+          Prospect.t(),
+          atom() | String.t(),
+          map(),
+          keyword()
+        ) ::
+          {:ok, :done | :already_succeeded} | {:error, term()}
+  def dispatch(tenant, account, campaign, prospect, action, params, opts \\ []) do
     action = to_string(action)
-    proxy_url = ProxyControl.endpoint_for(tenant)
+    key = Keyword.fetch!(opts, :idempotency_key)
     dry_run = Keyword.get(opts, :dry_run, false)
 
-    case Client.execute(action, tenant.id, stringify(params), proxy_url, dry_run) do
-      {:ok, %{"ok" => true, "session_health" => "ok"}} ->
-        ProxyControl.meter(tenant)
-        emit_action_event(tenant, prospect, action)
-        {:ok, :done}
-
-      {:ok, %{"ok" => false, "reauth_required" => true} = body} ->
-        {:error, {:reauth_required, body["session_health"]}}
-
-      {:error, reason} ->
-        {:error, reason}
+    with :ok <- account_ready(account),
+         {:ok, attempt} <-
+           create_or_reject_existing(tenant, account, campaign, action, key, params) do
+      execute_attempt(tenant, account, prospect, action, attempt, key, params, dry_run)
+    else
+      {:already, :succeeded} -> {:ok, :already_succeeded}
+      {:already, outcome} -> {:error, {:attempt_already_resolved, outcome}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  @doc "Periodic measurement: polls the pool and emits the queue-depth/utilization telemetry."
   def emit_pool_telemetry do
     case Client.metrics() do
-      {:ok, %{"queue_depth" => q, "slot_utilization" => u}} ->
-        :telemetry.execute([:nerve, :browser_pool], %{queue_depth: q, slot_utilization: u}, %{})
+      {:ok, %{"queue_depth" => depth, "slot_utilization" => utilization}} ->
+        :telemetry.execute(
+          [:nerve, :browser_pool],
+          %{queue_depth: depth, slot_utilization: utilization},
+          %{}
+        )
 
       _ ->
         :ok
     end
   rescue
-    # A pool hiccup (or no pool yet) must never crash the telemetry poller.
     _ -> :ok
   end
 
+  defp create_or_reject_existing(tenant, account, campaign, action, key, params) do
+    attrs = %{
+      linkedin_account_id: account.id,
+      campaign_id: campaign.id,
+      action_type: action,
+      idempotency_key: key,
+      request_params: redact_params(params)
+    }
+
+    case ActionAttempts.create_attempt(tenant, attrs) do
+      {:ok, attempt} ->
+        {:ok, attempt}
+
+      {:error, %Ecto.Changeset{}} ->
+        case ActionAttempts.fetch_by_key(tenant, account.id, key) do
+          {:ok, attempt} -> {:already, String.to_atom(attempt.outcome)}
+          :error -> {:error, :attempt_creation_failed}
+        end
+    end
+  end
+
+  defp execute_attempt(tenant, account, prospect, action, attempt, key, params, dry_run) do
+    case Client.execute(
+           action,
+           account.id,
+           account.id,
+           attempt.id,
+           key,
+           stringify(params),
+           account.proxy_url,
+           dry_run
+         ) do
+      {:ok, response} ->
+        resolve_response(tenant, account, prospect, action, attempt, response)
+
+      {:error, {:transport, reason}} ->
+        {:ok, _} =
+          ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
+            error_reason: inspect(reason),
+            external_evidence: %{"transport_response_missing" => true}
+          })
+
+        LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
+        {:error, {:outcome_unknown, attempt.id}}
+
+      {:error, reason} ->
+        {:ok, _} =
+          ActionAttempts.resolve(tenant, attempt, "failed_safe", %{error_reason: inspect(reason)})
+
+        {:error, reason}
+    end
+  end
+
+  defp resolve_response(
+         tenant,
+         _account,
+         prospect,
+         action,
+         attempt,
+         %{"outcome" => "succeeded"} = body
+       ) do
+    {:ok, _} =
+      ActionAttempts.resolve(tenant, attempt, "succeeded", %{
+        external_evidence: body["external_evidence"] || %{}
+      })
+
+    emit_action_event(tenant, prospect, action)
+    {:ok, :done}
+  end
+
+  defp resolve_response(
+         tenant,
+         account,
+         _prospect,
+         _action,
+         attempt,
+         %{"outcome" => "failed_safe"} = body
+       ) do
+    {:ok, _} =
+      ActionAttempts.resolve(tenant, attempt, "failed_safe", %{
+        external_evidence: body["external_evidence"] || %{},
+        error_reason: body["error"] || body["session_health"]
+      })
+
+    if body["reauth_required"] do
+      LinkedIn.pause_account(tenant, account, "session_#{body["session_health"]}")
+      {:error, {:reauth_required, body["session_health"]}}
+    else
+      {:error, {:failed_safe, body["error"]}}
+    end
+  end
+
+  defp resolve_response(
+         tenant,
+         account,
+         _prospect,
+         _action,
+         attempt,
+         %{"outcome" => "outcome_unknown"} = body
+       ) do
+    {:ok, _} =
+      ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
+        external_evidence: body["external_evidence"] || %{},
+        error_reason: body["error"]
+      })
+
+    LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
+    {:error, {:outcome_unknown, attempt.id}}
+  end
+
+  defp resolve_response(_tenant, _account, _prospect, _action, _attempt, body),
+    do: {:error, {:invalid_worker_response, body}}
+
+  defp account_ready(%LinkedInAccount{
+         status: "active",
+         health_status: "healthy",
+         proxy_url: proxy
+       })
+       when is_binary(proxy),
+       do: :ok
+
+  defp account_ready(_account), do: {:error, :linkedin_account_unavailable}
+
   defp emit_action_event(tenant, prospect, action) do
-    case Map.get(@action_events, action) do
+    case @action_events[action] do
       nil ->
         :ok
 
@@ -85,5 +210,11 @@ defmodule Nerve.BrowserOps do
     end
   end
 
-  defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+  defp redact_params(params) do
+    params
+    |> stringify()
+    |> Map.drop(["message_body", "comment_body", "note"])
+  end
+
+  defp stringify(map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
 end

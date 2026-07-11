@@ -23,7 +23,11 @@ defmodule Nerve.OutreachTest do
     assert approved.approved_by == u.id
   end
 
-  test "approving an already-resolved draft is rejected by the state machine", %{tenant: t, user: u, prospect: p} do
+  test "approving an already-resolved draft is rejected by the state machine", %{
+    tenant: t,
+    user: u,
+    prospect: p
+  } do
     {:ok, draft} = Outreach.create_draft(t, p, "comment", "nice post")
     {:ok, _} = Outreach.approve_draft(t, draft.id, %{"body" => "nice post"}, u.id)
 
@@ -38,7 +42,10 @@ defmodule Nerve.OutreachTest do
     assert Outreach.list_pending(t) == []
   end
 
-  test "a buying-intent reply fires the SQL handoff and stops the thread", %{tenant: t, prospect: p} do
+  test "a buying-intent reply fires the SQL handoff and stops the thread", %{
+    tenant: t,
+    prospect: p
+  } do
     {:ok, :buying_intent} =
       Outreach.record_reply(t, p, nil, "What's your pricing? Can we book a demo next week?")
 

@@ -6,7 +6,7 @@ defmodule Nerve.Scoring do
   Fit buys queue priority, never a sequence shortcut.
   """
   use Boundary,
-    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Prospects, Nerve.Events],
+    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Prospects, Nerve.Events, Nerve.Targeting],
     exports: [Client]
 
   require Logger
@@ -14,8 +14,10 @@ defmodule Nerve.Scoring do
   alias Nerve.{Prospects, Events}
   alias Nerve.Prospects.Prospect
   alias Nerve.Tenancy.Tenant
+  alias Nerve.Targeting
+  alias Nerve.Targeting.ICP
 
-  @fit_spend_threshold 50
+  @default_fit_threshold 70
   @warmth_eligible_threshold 40
 
   @doc """
@@ -24,14 +26,39 @@ defmodule Nerve.Scoring do
   """
   @spec score_fit(Tenant.t(), Prospect.t()) :: {:ok, Prospect.t()} | {:error, term()}
   def score_fit(%Tenant{} = tenant, %Prospect{} = prospect) do
-    with {:ok, %{"fit_score" => score, "band" => band}} <- Client.fit(prospect.fit_features) do
-      {:ok, updated} = Prospects.apply_scores(tenant, prospect, %{fit_score: score, fit_band: band})
+    case Targeting.list_active(tenant) do
+      [icp] -> score_fit(tenant, prospect, icp)
+      [] -> {:error, :active_icp_required}
+      _ -> {:error, :icp_selection_required}
+    end
+  end
+
+  @doc "Scores Fit using a specific immutable ICP version and records that decision basis."
+  @spec score_fit(Tenant.t(), Prospect.t(), ICP.t()) :: {:ok, Prospect.t()} | {:error, term()}
+  def score_fit(%Tenant{} = tenant, %Prospect{} = prospect, %ICP{} = icp) do
+    with {:ok, %{"fit_score" => score, "band" => band}} <-
+           Client.fit(
+             prospect.fit_features,
+             icp.fit_weights,
+             %{
+               "qualification" => icp.fit_threshold
+             },
+             icp.exclusions
+           ) do
+      {:ok, updated} =
+        Prospects.apply_scores(tenant, prospect, %{
+          fit_score: score,
+          fit_band: band,
+          fit_icp_id: icp.id,
+          fit_icp_version: icp.version,
+          fit_threshold: icp.fit_threshold
+        })
 
       Events.append(%{
         tenant: tenant,
         prospect_ref: prospect.prospect_ref,
         event_type: "fit_scored",
-        payload: %{"band" => band},
+        payload: %{"band" => band, "icp_version" => "v#{icp.version}"},
         fit_score: score,
         warmth_score: prospect.warmth_score
       })
@@ -46,7 +73,8 @@ defmodule Nerve.Scoring do
   outreach-eligible. Returns the updated prospect plus the threshold flags.
   """
   @spec score_warmth(Tenant.t(), Prospect.t()) ::
-          {:ok, %{prospect: Prospect.t(), eligible: boolean(), priority: boolean()}} | {:error, term()}
+          {:ok, %{prospect: Prospect.t(), eligible: boolean(), priority: boolean()}}
+          | {:error, term()}
   def score_warmth(%Tenant{} = tenant, %Prospect{} = prospect) do
     # Warmth is earned by the PROSPECT's reciprocal actions, not by ours. The event
     # catalog reuses some type names for both directions (we `followed` them vs they
@@ -63,7 +91,12 @@ defmodule Nerve.Scoring do
     with {:ok, %{"warmth_score" => score, "eligible" => warmth_eligible, "priority" => priority}} <-
            Client.warmth(events, DateTime.utc_now(), prospect.connected, pending_days) do
       was_eligible = outreach_eligible?(prospect)
-      {:ok, updated} = Prospects.apply_scores(tenant, prospect, %{warmth_score: score, last_event_at: DateTime.utc_now()})
+
+      {:ok, updated} =
+        Prospects.apply_scores(tenant, prospect, %{
+          warmth_score: score,
+          last_event_at: DateTime.utc_now()
+        })
 
       eligible = both_thresholds_cross?(updated)
 
@@ -84,14 +117,14 @@ defmodule Nerve.Scoring do
 
   @doc """
   THE core rule (.docs/04): outreach fires only when BOTH cross threshold —
-  Fit ≥ 50 (worth spending actions on) AND Warmth ≥ 40 AND connected. Fit never
+  Fit meets the recorded ICP threshold AND Warmth ≥ 40 AND connected. Fit never
   buys a sequence shortcut; it only buys queue priority.
   """
   @spec outreach_eligible?(Prospect.t()) :: boolean()
   def outreach_eligible?(%Prospect{} = prospect), do: both_thresholds_cross?(prospect)
 
   defp both_thresholds_cross?(%Prospect{} = p) do
-    (p.fit_score || 0) >= @fit_spend_threshold and
+    (p.fit_score || 0) >= (p.fit_threshold || @default_fit_threshold) and
       (p.warmth_score || 0) >= @warmth_eligible_threshold and
       p.connected
   end

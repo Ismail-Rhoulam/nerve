@@ -81,6 +81,21 @@ class FitConfig:
             standard_threshold=self.standard_threshold,
         )
 
+    def with_threshold_overrides(self, overrides: dict[str, int] | None) -> FitConfig:
+        """Return a copy with validated request-scoped band thresholds."""
+        if not overrides:
+            return self
+        priority = overrides.get("qualification", self.priority_threshold)
+        standard = overrides.get("standard", min(self.standard_threshold, priority))
+        if not 0 <= standard <= priority <= 100:
+            raise ValueError("thresholds must satisfy 0 <= standard <= qualification <= 100")
+        return FitConfig(
+            weights=dict(self.weights),
+            seniority_points=dict(self.seniority_points),
+            priority_threshold=priority,
+            standard_threshold=standard,
+        )
+
 
 # --- Warmth Score (.docs/04 §2) ----------------------------------------------
 #

@@ -8,11 +8,14 @@ defmodule Nerve.Events.Event do
   import Ecto.Changeset
 
   @event_types ~w(
-    suspect_imported fit_scored followed post_liked comment_drafted
-    comment_approved comment_posted comment_received_reply connection_sent
-    connection_accepted profile_view_received warmth_threshold_crossed
-    message_sent message_replied reply_classified sql_handoff meeting_booked
-    deal_won deal_lost account_warning account_restricted
+    suspect_imported prospect_discovered fit_scored fit_qualified fit_disqualified
+    warming_started followed post_liked comment_drafted comment_approved
+    comment_posted comment_received_reply comment_reply_received connection_sent
+    connection_accepted profile_view_received content_reaction_received warmth_scored
+    warmth_threshold_crossed message_generated message_sent followup_sent message_replied
+    reply_classified handoff_signal_detected handoff_created handoff_acknowledged
+    handoff_resolved automation_paused automation_resumed opt_out sql_handoff
+    meeting_booked deal_won deal_lost account_warning account_restricted
   )
 
   @primary_key false

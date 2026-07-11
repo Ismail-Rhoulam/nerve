@@ -5,12 +5,14 @@ defmodule Nerve.Scheduler.Window do
   or `:closed_for_today` after it. An unknown timezone fails closed (never fire).
   """
   alias Nerve.Tenancy.Tenant
+  alias Nerve.LinkedIn.LinkedInAccount
 
   @open_hour 8
   @close_hour 19
 
   @spec status(Tenant.t() | String.t()) :: :open | {:wait, non_neg_integer()} | :closed_for_today
   def status(%Tenant{timezone: tz}), do: status(tz)
+  def status(%LinkedInAccount{timezone: tz}), do: status(tz)
 
   def status(tz) when is_binary(tz) do
     case DateTime.now(tz, Tz.TimeZoneDatabase) do

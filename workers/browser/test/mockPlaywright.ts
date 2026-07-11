@@ -32,12 +32,15 @@ export interface MockOptions {
   authedVisible?: boolean;
   /** Whether action buttons/boxes are visible (drives "selector drift" failures). */
   controlsVisible?: boolean;
+  /** Simulate the browser losing confirmation after the Nth click was applied. */
+  failAfterClickNumber?: number;
 }
 
 class MockLocator implements LocatorLike {
   constructor(
     private readonly log: MockLog,
     private readonly visible: boolean,
+    private readonly failAfterClickNumber: number,
   ) {}
   first(): LocatorLike {
     return this;
@@ -47,6 +50,9 @@ class MockLocator implements LocatorLike {
   }
   async click(): Promise<void> {
     this.log.clicks += 1;
+    if (this.log.clicks === this.failAfterClickNumber) {
+      throw new Error("simulated transport failure after click");
+    }
   }
   async pressSequentially(text: string): Promise<void> {
     this.log.typed.push(text);
@@ -93,11 +99,11 @@ class MockPage implements PageLike {
     // Instant in tests — no real waiting.
   }
   getByRole(_role: string, _opts?: { name?: string | RegExp }): LocatorLike {
-    return new MockLocator(this.log, this.opts.controlsVisible);
+    return new MockLocator(this.log, this.opts.controlsVisible, this.opts.failAfterClickNumber);
   }
   locator(_selector: string): LocatorLike {
     // The authed probe visibility is driven separately from action controls.
-    return new MockLocator(this.log, this.opts.authedVisible);
+    return new MockLocator(this.log, this.opts.authedVisible, this.opts.failAfterClickNumber);
   }
 }
 
@@ -143,6 +149,7 @@ export function makeMockLauncher(options: MockOptions = {}): { launcher: Browser
     healthUrl: options.healthUrl ?? "https://www.linkedin.com/feed/",
     authedVisible: options.authedVisible ?? true,
     controlsVisible: options.controlsVisible ?? true,
+    failAfterClickNumber: options.failAfterClickNumber ?? -1,
   };
   const log: MockLog = {
     clicks: 0,

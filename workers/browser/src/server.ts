@@ -17,15 +17,18 @@ import Fastify from "fastify";
 import { SlotPool } from "./pool.js";
 import { runAction, type RunActionDeps } from "./runAction.js";
 import { runDiscover, type RunDiscoverDeps } from "./runDiscover.js";
+import { runInboxSync } from "./runInboxSync.js";
 import { ensureSessionsDir, playwrightLauncher, type BrowserLauncher } from "./session.js";
 import { redact } from "./proxy.js";
 import {
   DiscoverRequestSchema,
   ExecuteRequestSchema,
+  InboxSyncRequestSchema,
   type DiscoverResponse,
   type ExecuteFailedResponse,
   type ExecuteResponse,
   type HealthResponse,
+  type InboxSyncResponse,
   type MetricsResponse,
 } from "./types.js";
 
@@ -116,8 +119,14 @@ export function buildServer(config: ServerConfig) {
           ...(config.sessionPath ? { sessionPath: config.sessionPath } : {}),
         };
         try {
-          // runAction owns the browser lifecycle (launch -> ... -> close in finally).
-          return await runAction(req, deps);
+          // runAction owns the lifecycle and classifies failures by outcome certainty.
+          const result = await runAction(req, deps);
+          if (!result.ok && result.session_health === "ok") {
+            // Both safe failures and unknown outcomes are non-success HTTP results.
+            // The body, not the status alone, tells Elixir whether retry is permitted.
+            reply.code(result.outcome === "outcome_unknown" ? 409 : 502);
+          }
+          return result;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           request.log.error(
@@ -130,9 +139,23 @@ export function buildServer(config: ServerConfig) {
           reply.code(502);
           const failed: ExecuteFailedResponse = {
             ok: false,
+            outcome: "failed_safe",
             session_health: "ok",
             failed: true,
             error: message,
+            external_evidence: {
+              action: req.action,
+              linkedin_account_id: req.linkedin_account_id,
+              action_attempt_id: req.action_attempt_id,
+              target_url:
+                typeof (req.params.post_url ?? req.params.profile_url) === "string"
+                  ? (req.params.post_url ?? req.params.profile_url) as string
+                  : null,
+              browser_url: null,
+              mutation_control: null,
+              mutation_attempted: false,
+              dry_run: req.dry_run,
+            },
             events: [
               {
                 event_type: "action_failed",
@@ -185,6 +208,29 @@ export function buildServer(config: ServerConfig) {
           // was already torn down by runDiscover's finally.
           reply.code(502);
           return { error: "discovery_failed", details: message };
+        }
+      });
+    },
+  );
+
+  app.post(
+    "/inbox/sync",
+    async (request, reply): Promise<InboxSyncResponse | { error: string; details: unknown }> => {
+      const parsed = InboxSyncRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        reply.code(422);
+        return { error: "invalid_request", details: parsed.error.flatten() };
+      }
+
+      return pool.run(async () => {
+        try {
+          return await runInboxSync(parsed.data, {
+            launcher: config.launcher,
+            ...(config.sessionPath ? { sessionPath: config.sessionPath } : {}),
+          });
+        } catch (err) {
+          reply.code(502);
+          return { error: "inbox_sync_failed", details: err instanceof Error ? err.message : String(err) };
         }
       });
     },

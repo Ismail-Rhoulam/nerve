@@ -14,6 +14,7 @@
  */
 
 import { dispatchAction, type ActionContext } from "./actions/index.js";
+import { OutcomeUnknownError } from "./actions/common.js";
 import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
@@ -23,7 +24,7 @@ import {
   type BrowserLike,
   type BrowserContextLike,
 } from "./session.js";
-import type { ExecuteRequest, ExecuteResponse } from "./types.js";
+import type { ExecuteRequest, ExecuteResponse, ExternalEvidence, WorkerEvent } from "./types.js";
 
 /** Launch tuning. Chrome-for-Testing is heavy — cap V8 + shared memory so one
  * context/one page stays within the RAM a slot budgets (gh#38489). */
@@ -38,8 +39,8 @@ const DEFAULT_TIMEZONE = "UTC";
 
 export interface RunActionDeps {
   launcher: BrowserLauncher;
-  /** Override the per-user storageState path resolver (tests inject a temp dir). */
-  sessionPath?: (userId: string) => string;
+  /** Override the per-account storageState path resolver (tests inject a temp dir). */
+  sessionPath?: (linkedinAccountId: string) => string;
 }
 
 export async function runAction(
@@ -47,13 +48,14 @@ export async function runAction(
   deps: RunActionDeps,
 ): Promise<ExecuteResponse> {
   const proxy = resolveProxy(req.proxy_url);
-  const storageStatePath = (deps.sessionPath ?? sessionPathFor)(req.user_id);
+  const storageStatePath = (deps.sessionPath ?? sessionPathFor)(req.linkedin_account_id);
   const locale = typeof req.params.locale === "string" ? req.params.locale : DEFAULT_LOCALE;
   const timezoneId =
     typeof req.params.timezone_id === "string" ? req.params.timezone_id : DEFAULT_TIMEZONE;
 
   let browser: BrowserLike | undefined;
   let context: BrowserContextLike | undefined;
+  let completedEvidence: ExternalEvidence | undefined;
   try {
     browser = await deps.launcher.launch({
       channel: "chrome",
@@ -77,25 +79,63 @@ export async function runAction(
     // Health-check BEFORE acting. On expired/challenged, mutate nothing.
     const health = await checkSessionHealth(page);
     if (health !== "ok") {
-      return { ok: false, session_health: health, reauth_required: true };
+      return {
+        ok: false,
+        outcome: "failed_safe",
+        session_health: health,
+        reauth_required: true,
+        external_evidence: baseEvidence(req, page.url(), false),
+      };
     }
 
     const ctx: ActionContext = {
       page,
       userId: req.user_id,
+      action: req.action,
+      linkedinAccountId: req.linkedin_account_id,
+      actionAttemptId: req.action_attempt_id,
       params: req.params,
       dryRun: req.dry_run,
     };
     const outcome = await dispatchAction(req.action, ctx);
+    completedEvidence = outcome.externalEvidence;
 
     // Persist the REFRESHED session so rotated cookies carry to the next action.
     await saveSession(context, storageStatePath);
 
     return {
       ok: true,
+      outcome: "succeeded",
       session_health: "ok",
       result: outcome.result,
+      external_evidence: outcome.externalEvidence,
       events: outcome.events,
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    const unknownEvidence =
+      err instanceof OutcomeUnknownError ? err.externalEvidence : completedEvidence;
+    const outcome = unknownEvidence ? "outcome_unknown" : "failed_safe";
+    const externalEvidence = unknownEvidence ?? baseEvidence(req, null, false);
+    const events: WorkerEvent[] = [
+      {
+        event_type: outcome === "outcome_unknown" ? "action_outcome_unknown" : "action_failed_safe",
+        payload: {
+          action: req.action,
+          action_attempt_id: req.action_attempt_id,
+          outcome,
+          dry_run: req.dry_run,
+        },
+      },
+    ];
+    return {
+      ok: false,
+      outcome,
+      session_health: "ok",
+      failed: true,
+      error,
+      external_evidence: externalEvidence,
+      events,
     };
   } finally {
     // ALWAYS close — on success, throw, and reauth alike. A leaked Chromium is a
@@ -103,6 +143,24 @@ export async function runAction(
     await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
   }
+}
+
+function baseEvidence(
+  req: ExecuteRequest,
+  browserUrl: string | null,
+  mutationAttempted: boolean,
+): ExternalEvidence {
+  const target = req.params.post_url ?? req.params.profile_url;
+  return {
+    action: req.action,
+    linkedin_account_id: req.linkedin_account_id,
+    action_attempt_id: req.action_attempt_id,
+    target_url: typeof target === "string" ? target : null,
+    browser_url: browserUrl,
+    mutation_control: null,
+    mutation_attempted: mutationAttempted,
+    dry_run: req.dry_run,
+  };
 }
 
 // Re-export so server.ts and tests share the same launch budget constants.

@@ -7,13 +7,14 @@ defmodule Nerve.Prospects do
   """
   use Boundary,
     deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Events],
-    exports: [Prospect]
+    exports: [Prospect, Intelligence]
 
   import Ecto.Query
   alias Nerve.Repo
   alias Nerve.Tenancy
   alias Nerve.Tenancy.Tenant
   alias Nerve.Prospects.Prospect
+  alias Nerve.Prospects.Intelligence
   alias Nerve.Events
 
   @doc """
@@ -69,6 +70,42 @@ defmodule Nerve.Prospects do
     Tenancy.with_tenant(tenant, fn -> Repo.get!(Prospect, id) end)
   end
 
+  def get_by_ref(%Tenant{} = tenant, prospect_ref) do
+    Tenancy.with_tenant(tenant, fn -> Repo.get_by(Prospect, prospect_ref: prospect_ref) end)
+  end
+
+  @doc "Stores a sourced prospect fact in Plane A with capture and freshness metadata."
+  def add_intelligence(%Tenant{id: tenant_id}, %Prospect{tenant_id: prospect_tenant_id}, _attrs)
+      when tenant_id != prospect_tenant_id,
+      do: {:error, :tenant_mismatch}
+
+  def add_intelligence(%Tenant{} = tenant, %Prospect{} = prospect, attrs) do
+    Tenancy.with_tenant(tenant, fn ->
+      %Intelligence{}
+      |> Intelligence.changeset(
+        attrs
+        |> stringify_keys()
+        |> Map.merge(%{
+          "tenant_id" => tenant.id,
+          "prospect_id" => prospect.id,
+          "captured_at" => attrs[:captured_at] || attrs["captured_at"] || DateTime.utc_now()
+        })
+      )
+      |> Repo.insert()
+    end)
+  end
+
+  @doc "Lists a prospect's intelligence, newest evidence first."
+  def list_intelligence(%Tenant{} = tenant, %Prospect{} = prospect) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.all(
+        from i in Intelligence,
+          where: i.prospect_id == ^prospect.id,
+          order_by: [desc: i.captured_at]
+      )
+    end)
+  end
+
   @doc "True if a suspect with this prospect_ref already exists (dedup before import)."
   @spec suspect_exists?(Tenant.t(), String.t()) :: boolean()
   def suspect_exists?(%Tenant{} = tenant, prospect_ref) when is_binary(prospect_ref) do
@@ -95,13 +132,15 @@ defmodule Nerve.Prospects do
     end)
   end
 
-  @doc "Prospects eligible for the day's action queue: Fit ≥ 50, not discarded/frozen/sql."
+  @doc "Prospects eligible for the day's action queue: current ICP threshold met, not terminal."
   @spec actionable(Tenant.t()) :: [Prospect.t()]
   def actionable(%Tenant{} = tenant) do
     Tenancy.with_tenant(tenant, fn ->
       Repo.all(
         from p in Prospect,
-          where: p.fit_score >= 50 and p.status in ["suspect", "qualified", "engaging", "warm"],
+          where:
+            p.fit_score >= fragment("COALESCE(?, 70)", p.fit_threshold) and
+              p.status in ["suspect", "qualified", "engaging", "warm"],
           order_by: [desc: p.fit_score, desc: p.warmth_score]
       )
     end)

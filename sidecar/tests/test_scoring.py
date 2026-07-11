@@ -164,6 +164,52 @@ def test_fit_override_ignores_unknown_signal() -> None:
     assert "made_up_signal" not in cfg.weights
 
 
+def test_fit_per_tenant_threshold_override() -> None:
+    """The same score is banded against the request's ICP threshold."""
+    with TestClient(app) as client:
+        response = client.post(
+            "/score/fit",
+            json={
+                "features": _full_fit_features(),
+                "thresholds": {"qualification": 100, "standard": 50},
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["fit_score"] == 100
+    assert response.json()["band"] == "priority"
+
+    features = _full_fit_features()
+    features["intent_signals"] = 0.0
+    with TestClient(app) as client:
+        response = client.post(
+            "/score/fit",
+            json={
+                "features": features,
+                "thresholds": {"qualification": 100, "standard": 50},
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["fit_score"] == 90
+    assert response.json()["band"] == "standard"
+
+
+def test_fit_request_exclusions_force_disqualification() -> None:
+    """Tenant hard exclusions are evaluated against the submitted features."""
+    features = _full_fit_features()
+    features["industry_code"] = "gambling"
+    with TestClient(app) as client:
+        response = client.post(
+            "/score/fit",
+            json={
+                "features": features,
+                "exclusions": {"industry_code": ["gambling", "tobacco"]},
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["fit_score"] == 0
+    assert response.json()["band"] == "discard"
+
+
 # --- Warmth: pure scorer -----------------------------------------------------
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()

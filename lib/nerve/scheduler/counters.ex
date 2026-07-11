@@ -1,10 +1,11 @@
 defmodule Nerve.Scheduler.Counters do
-  @moduledoc "Persisted per-tenant action counters (private to the Scheduler context)."
+  @moduledoc "Persisted per-LinkedIn-account action counters."
   use Ecto.Schema
   import Ecto.Changeset
 
-  @primary_key {:tenant_id, :binary_id, autogenerate: false}
-  schema "action_counters" do
+  @primary_key {:linkedin_account_id, :binary_id, autogenerate: false}
+  schema "linkedin_action_counters" do
+    field :tenant_id, :binary_id
     field :day, :date
     field :daily_count, :integer, default: 0
     field :week_start, :date
@@ -14,7 +15,14 @@ defmodule Nerve.Scheduler.Counters do
 
   def changeset(counters, attrs) do
     counters
-    |> cast(attrs, [:tenant_id, :day, :daily_count, :week_start, :weekly_conn_count])
-    |> validate_required([:tenant_id])
+    |> cast(attrs, [
+      :linkedin_account_id,
+      :tenant_id,
+      :day,
+      :daily_count,
+      :week_start,
+      :weekly_conn_count
+    ])
+    |> validate_required([:linkedin_account_id, :tenant_id])
   end
 end

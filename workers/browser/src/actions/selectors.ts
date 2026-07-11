@@ -67,6 +67,13 @@ export const SELECTORS = {
     /** The secondary location line in a result row. */
     locationText: ".entity-result__secondary-subtitle, .reactions-detail__list-item-subtitle--secondary",
   },
+  inbox: {
+    threadRow: "li.msg-conversation-listitem, [data-control-name='view_message']",
+    participantLink: "a[href*='/in/']",
+    messageItem: "li.msg-s-message-list__event, .msg-s-event-listitem",
+    messageBody: ".msg-s-event-listitem__body, .msg-s-message-group__message-bubble",
+    messageTime: "time",
+  },
 } as const;
 
 /** Per-action explicit-wait budget (ms). The worker waits, never sleeps blindly. */

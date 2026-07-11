@@ -2,13 +2,22 @@ defmodule Nerve.PilotTest do
   @moduledoc "The operator loop over the real schema (.docs/07): intake+score, log inbound, funnel."
   use Nerve.DataCase, async: false
 
-  alias Nerve.{Pilot, Scoring}
+  alias Nerve.{Pilot, Scoring, Targeting}
 
   @epoch ~U[2000-01-01 00:00:00Z]
 
   setup do
     stub_scoring()
-    %{tenant: tenant_fixture()}
+    tenant = tenant_fixture()
+
+    {:ok, _icp} =
+      Targeting.create_icp(tenant, %{
+        name: "Pilot ICP",
+        signals: %{"topics" => ["growth"]},
+        fit_threshold: 70
+      })
+
+    %{tenant: tenant}
   end
 
   # Combined stub for both /score/fit and /score/warmth.
@@ -56,7 +65,9 @@ defmodule Nerve.PilotTest do
   end
 
   test "funnel_metrics reads the Day-14 success bar from the event log", %{tenant: t} do
-    {:ok, p} = Pilot.import_and_score(t, %{linkedin_url: "https://linkedin.com/in/y", fit_features: %{}})
+    {:ok, p} =
+      Pilot.import_and_score(t, %{linkedin_url: "https://linkedin.com/in/y", fit_features: %{}})
+
     {:ok, _} = Pilot.log_inbound(t, p, "connection_accepted")
 
     metrics = Pilot.funnel_metrics(t, @epoch)
