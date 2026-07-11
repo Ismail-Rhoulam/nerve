@@ -28,8 +28,8 @@ defmodule Nerve.Repo.Migrations.ScopeWorkflowsAndCapsToLinkedinAccounts do
     execute """
     CREATE POLICY tenant_isolation ON linkedin_action_counters
       FOR ALL
-      USING      (tenant_id = current_setting('app.current_tenant')::uuid)
-      WITH CHECK (tenant_id = current_setting('app.current_tenant')::uuid)
+      USING      (tenant_id = current_setting('app.current_tenant', true)::uuid)
+      WITH CHECK (tenant_id = current_setting('app.current_tenant', true)::uuid)
     """
 
     execute "GRANT SELECT, INSERT, UPDATE, DELETE ON linkedin_action_counters TO nerve_app"

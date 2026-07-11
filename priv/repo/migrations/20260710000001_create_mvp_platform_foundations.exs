@@ -120,8 +120,8 @@ defmodule Nerve.Repo.Migrations.CreateMVPPlatformFoundations do
     execute """
     CREATE POLICY tenant_isolation ON #{table}
       FOR ALL
-      USING      (tenant_id = current_setting('app.current_tenant')::uuid)
-      WITH CHECK (tenant_id = current_setting('app.current_tenant')::uuid)
+      USING      (tenant_id = current_setting('app.current_tenant', true)::uuid)
+      WITH CHECK (tenant_id = current_setting('app.current_tenant', true)::uuid)
     """
 
     execute "GRANT SELECT, INSERT, UPDATE, DELETE ON #{table} TO nerve_app"

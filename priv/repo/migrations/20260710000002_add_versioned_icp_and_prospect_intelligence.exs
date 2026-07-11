@@ -62,8 +62,8 @@ defmodule Nerve.Repo.Migrations.AddVersionedIcpAndProspectIntelligence do
     execute """
             CREATE POLICY tenant_isolation ON prospect_intelligence
               FOR ALL
-              USING      (tenant_id = current_setting('app.current_tenant')::uuid)
-              WITH CHECK (tenant_id = current_setting('app.current_tenant')::uuid)
+              USING      (tenant_id = current_setting('app.current_tenant', true)::uuid)
+              WITH CHECK (tenant_id = current_setting('app.current_tenant', true)::uuid)
             """,
             "DROP POLICY tenant_isolation ON prospect_intelligence"
 

@@ -25,8 +25,8 @@ defmodule Nerve.Repo.Migrations.CreateProxyAssignments do
     execute """
             CREATE POLICY tenant_isolation ON proxy_assignments
               FOR ALL
-              USING      (tenant_id = current_setting('app.current_tenant')::uuid)
-              WITH CHECK (tenant_id = current_setting('app.current_tenant')::uuid)
+              USING      (tenant_id = current_setting('app.current_tenant', true)::uuid)
+              WITH CHECK (tenant_id = current_setting('app.current_tenant', true)::uuid)
             """,
             "DROP POLICY tenant_isolation ON proxy_assignments"
 

@@ -78,6 +78,11 @@ def main() -> int:
         ("ENABLE ROW LEVEL SECURITY", "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", "ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY"),
         ("FORCE ROW LEVEL SECURITY", "ALTER TABLE {table} FORCE ROW LEVEL SECURITY", "ALTER TABLE #{table} FORCE ROW LEVEL SECURITY"),
         ("tenant_isolation policy", "CREATE POLICY tenant_isolation ON {table}", "CREATE POLICY tenant_isolation ON #{table}"),
+        (
+            "fail-closed missing tenant setting",
+            "current_setting('app.current_tenant', true)",
+            "current_setting('app.current_tenant', true)",
+        ),
         ("nerve_app DML grant", "GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO nerve_app", "GRANT SELECT, INSERT, UPDATE, DELETE ON #{table} TO nerve_app"),
     ]
 
