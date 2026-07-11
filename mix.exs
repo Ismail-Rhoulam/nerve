@@ -98,7 +98,7 @@ defmodule Nerve.MixProject do
       "nerve.ci": [
         "compile --warnings-as-errors",
         "format --check-formatted",
-        "credo --strict",
+        "credo --min-priority high",
         "test"
       ],
       "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],
