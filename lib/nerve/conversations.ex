@@ -12,9 +12,15 @@ defmodule Nerve.Conversations do
       prospect_id = value(attrs, :prospect_id)
       campaign_id = value(attrs, :campaign_id)
 
+      # campaign_id is optional; Ecto forbids `== nil` in a query, so branch on is_nil.
       query =
-        from c in Conversation,
-          where: c.prospect_id == ^prospect_id and c.campaign_id == ^campaign_id
+        if is_nil(campaign_id) do
+          from c in Conversation,
+            where: c.prospect_id == ^prospect_id and is_nil(c.campaign_id)
+        else
+          from c in Conversation,
+            where: c.prospect_id == ^prospect_id and c.campaign_id == ^campaign_id
+        end
 
       case Repo.one(query) do
         nil ->

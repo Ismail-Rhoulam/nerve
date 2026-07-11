@@ -9,9 +9,11 @@ defmodule Nerve.ActionAttempts do
 
   def create_attempt(%Tenant{} = tenant, attrs) do
     Tenancy.with_tenant(tenant, fn ->
+      # with_tenant runs inside a transaction; a unique/FK violation must roll back to a
+      # savepoint (not poison the whole transaction) so the caught {:error, changeset} survives.
       %ActionAttempt{}
       |> ActionAttempt.create_changeset(stringify(attrs) |> Map.put("tenant_id", tenant.id))
-      |> Repo.insert()
+      |> Repo.insert(mode: :savepoint)
     end)
   end
 

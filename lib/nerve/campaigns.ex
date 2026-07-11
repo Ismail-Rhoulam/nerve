@@ -9,9 +9,11 @@ defmodule Nerve.Campaigns do
 
   def create_campaign(%Tenant{} = tenant, attrs) do
     Tenancy.with_tenant(tenant, fn ->
+      # with_tenant runs inside a transaction; the tenant-scoped FK violation (binding another
+      # tenant's account) must roll back to a savepoint so the caught {:error, changeset} survives.
       %Campaign{}
       |> Campaign.changeset(stringify(attrs) |> Map.put("tenant_id", tenant.id))
-      |> Repo.insert()
+      |> Repo.insert(mode: :savepoint)
     end)
   end
 
