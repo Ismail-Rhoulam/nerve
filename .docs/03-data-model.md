@@ -128,12 +128,14 @@ message text, handoff examples, names, URLs, emails, or free-form replies.
 
 MVP event catalog:
 
-`prospect_discovered` · `fit_scored` · `fit_qualified` · `fit_disqualified` ·
-`warming_started` · `followed` · `post_liked` · `comment_generated` ·
-`comment_posted` · `connection_sent` · `connection_accepted` ·
+`suspect_imported` · `prospect_discovered` · `fit_scored` · `fit_qualified` · `fit_disqualified` ·
+`warming_started` · `followed` · `post_liked` ·
+`comment_drafted` · `comment_approved` · `comment_posted` ·
+`comment_received_reply` · `connection_sent` · `connection_accepted` ·
 `profile_view_received` · `content_reaction_received` ·
 `comment_reply_received` · `warmth_scored` · `warmth_threshold_crossed` ·
 `message_generated` · `message_sent` · `followup_sent` · `message_replied` ·
+`reply_classified` ·
 `handoff_signal_detected` · `handoff_created` · `handoff_acknowledged` ·
 `handoff_resolved` · `automation_paused` · `automation_resumed` ·
 `opt_out` · `sql_handoff` · `meeting_booked` · `deal_won` · `deal_lost` ·
