@@ -9,13 +9,14 @@
 
 import { z } from "zod";
 
-/** The five atomic actions the worker can perform. One /execute call = one action. */
+/** The atomic actions the worker can perform. One /execute call = one action. */
 export const ActionSchema = z.enum([
   "profile_view",
   "follow",
   "like",
   "comment",
   "connection_request",
+  "message",
 ]);
 export type Action = z.infer<typeof ActionSchema>;
 

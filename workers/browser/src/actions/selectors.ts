@@ -36,6 +36,15 @@ export const SELECTORS = {
   /** Connection-request modal "Send" / "Send invitation" / "Send without a note". */
   sendInviteButton: /^send(\s+(invitation|without a note))?$/i,
 
+  /** Profile-level entry point for an existing connection's direct-message composer. */
+  messageButton: /^message$/i,
+
+  /** Direct-message composer textbox. */
+  messageBox: /write a message|type a message|message/i,
+
+  /** Direct-message composer final mutation control. */
+  sendMessageButton: /^send$/i,
+
   /* ── Discovery (read-only sourcing) selectors ───────────────────────────────
    * Harvest surfaces only — never a mutating control. Kept as resilient,
    * tunable patterns; CSS-string probes are last-resort fallbacks confirmed

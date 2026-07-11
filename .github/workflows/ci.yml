@@ -117,3 +117,7 @@ jobs:
         working-directory: workers/browser
       - run: npm test
         working-directory: workers/browser
+      - run: npm run typecheck
+        working-directory: workers/browser
+      - run: npm run build
+        working-directory: workers/browser

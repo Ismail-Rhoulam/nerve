@@ -104,9 +104,21 @@ defmodule NerveWeb.HandoffsLive do
         </.form>
       </section>
       <section class="space-y-3">
-        <div :for={case_record <- @cases} class="nerve-panel p-5">
-          <h3 class="font-semibold">Handoff {case_record.id}</h3><p class="text-sm text-zinc-600">
-            {case_record.status} · confidence {case_record.confidence}
+        <div :for={row <- @case_rows} class="nerve-panel p-5">
+          <% case_record = row.case %>
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h3 class="font-semibold">{row.signal_name}</h3>
+              <p class="text-sm text-zinc-600">
+                {case_record.status} · {row.severity} priority · confidence {case_record.confidence}
+              </p>
+            </div>
+            <span class="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">
+              v{case_record.signal_version}
+            </span>
+          </div>
+          <p class="mt-3 rounded-lg bg-zinc-50 p-3 text-sm text-zinc-700">
+            {case_record.evidence}
           </p><div class="mt-3 flex flex-wrap gap-2">
             <.button
               :if={case_record.status == "open"}
@@ -119,7 +131,9 @@ defmodule NerveWeb.HandoffsLive do
               phx-value-resolution={resolution}
             >{String.capitalize(resolution)}</.button>
           </div>
-        </div><div :if={@cases == []} class="nerve-panel p-5 text-zinc-500">No open handoffs.</div>
+        </div><div :if={@case_rows == []} class="nerve-panel p-5 text-zinc-500">
+          No open handoffs.
+        </div>
       </section>
     </div>
     <section class="mt-6 nerve-panel p-5">
@@ -135,11 +149,23 @@ defmodule NerveWeb.HandoffsLive do
   defp load_all(socket) do
     tenant = socket.assigns.current_tenant
 
-    socket
-    |> assign(
-      signals: Handoffs.list_active_signals(tenant),
-      cases: Handoffs.list_open(tenant, socket.assigns.current_user.id)
-    )
+    signals = Handoffs.list_active_signals(tenant)
+    signal_by_id = Map.new(signals, &{&1.id, &1})
+
+    case_rows =
+      tenant
+      |> Handoffs.list_open(socket.assigns.current_user.id)
+      |> Enum.map(fn case_record ->
+        signal = signal_by_id[case_record.handoff_signal_id]
+
+        %{
+          case: case_record,
+          signal_name: if(signal, do: signal.name, else: "Configured handoff"),
+          severity: if(signal, do: signal.severity, else: "normal")
+        }
+      end)
+
+    assign(socket, signals: signals, case_rows: case_rows)
   end
 
   defp split(value),
