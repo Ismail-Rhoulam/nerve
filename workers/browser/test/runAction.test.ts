@@ -128,6 +128,52 @@ describe("runAction — happy path", () => {
     expect(log.clicks).toBe(2); // box click + Post click
   });
 
+  it("message: types the exact approved body and performs one final Send mutation", async () => {
+    const { launcher, log } = makeMockLauncher();
+    const approved = "Hi Jane, enjoyed your recent post. Open to comparing notes?";
+    const res = await runAction(
+      req({
+        action: "message",
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: approved,
+        },
+      }),
+      { launcher, sessionPath },
+    );
+
+    expect(res).toMatchObject({
+      ok: true,
+      outcome: "succeeded",
+      result: { action: "message", sent: true, message_length: approved.length },
+      external_evidence: { mutation_control: "send_message", mutation_attempted: true },
+    });
+    expect(log.typed).toContain(approved);
+    expect(log.clicks).toBe(3); // open composer + focus textbox + final Send
+  });
+
+  it("message: dry_run types the approved body without clicking Send", async () => {
+    const { launcher, log } = makeMockLauncher();
+    const res = await runAction(
+      req({
+        action: "message",
+        dry_run: true,
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: "Approved draft text.",
+        },
+      }),
+      { launcher, sessionPath },
+    );
+
+    expect(res).toMatchObject({
+      ok: true,
+      result: { action: "message", sent: false },
+      external_evidence: { mutation_attempted: false },
+    });
+    expect(log.clicks).toBe(2);
+  });
+
   it("pins the per-account proxy and session on the context (never shared)", async () => {
     const { launcher, log } = makeMockLauncher();
     await runAction(req(), { launcher, sessionPath });
@@ -172,5 +218,30 @@ describe("runAction — action failure", () => {
     expect(log.clicks).toBe(1);
     expect(log.contextClosed && log.browserClosed).toBe(true);
     expect(log.storageSaves).toHaveLength(0);
+  });
+
+  it("message: losing confirmation after Send is outcome_unknown", async () => {
+    const { launcher, log } = makeMockLauncher({ failAfterClickNumber: 3 });
+    const res = await runAction(
+      req({
+        action: "message",
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: "Approved draft text.",
+        },
+      }),
+      { launcher, sessionPath },
+    );
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "outcome_unknown",
+      external_evidence: {
+        action: "message",
+        mutation_control: "send_message",
+        mutation_attempted: true,
+      },
+    });
+    expect(log.clicks).toBe(3);
   });
 });

@@ -1,6 +1,6 @@
 defmodule NerveWeb.LinkedInAccountsLive do
   use NerveWeb, :live_view
-  alias Nerve.LinkedIn
+  alias Nerve.{LinkedIn, Scheduler}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -95,11 +95,15 @@ defmodule NerveWeb.LinkedInAccountsLive do
         </.form>
       </section>
       <section class="space-y-3">
-        <div :for={account <- @accounts} class="nerve-panel p-5">
+        <div :for={row <- @account_rows} class="nerve-panel p-5">
+          <% account = row.account %>
           <div class="flex items-start justify-between gap-4">
             <div>
               <h3 class="font-semibold">{account.name}</h3><p class="text-sm text-zinc-600">
                 {account.status} · {account.health_status} · {account.timezone}
+              </p>
+              <p class="mt-1 text-sm font-medium text-zinc-700">
+                {row.daily_remaining} actions remaining today
               </p>
             </div>
             <div class="flex gap-2">
@@ -114,6 +118,16 @@ defmodule NerveWeb.LinkedInAccountsLive do
     """
   end
 
-  defp load_accounts(socket),
-    do: assign(socket, accounts: LinkedIn.list_accounts(socket.assigns.current_tenant))
+  defp load_accounts(socket) do
+    tenant = socket.assigns.current_tenant
+
+    rows =
+      tenant
+      |> LinkedIn.list_accounts()
+      |> Enum.map(fn account ->
+        %{account: account, daily_remaining: Scheduler.daily_remaining(tenant.id, account.id)}
+      end)
+
+    assign(socket, account_rows: rows)
+  end
 end

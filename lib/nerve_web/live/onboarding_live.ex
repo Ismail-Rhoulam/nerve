@@ -171,8 +171,7 @@ defmodule NerveWeb.OnboardingLive do
   defp error_summary(changeset) do
     changeset
     |> Ecto.Changeset.traverse_errors(fn {msg, _} -> msg end)
-    |> Enum.map(fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
-    |> Enum.join("; ")
+    |> Enum.map_join("; ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
     |> case do
       "" -> "Could not save ICP."
       s -> s

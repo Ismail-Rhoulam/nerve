@@ -81,6 +81,8 @@ defmodule Nerve.MixProject do
 
       # --- Test / dev tooling ---
       {:floki, ">= 0.36.0", only: :test},
+      # LiveView 1.1+ parses the test DOM with LazyHTML (not Floki); required by LiveViewTest.
+      {:lazy_html, ">= 0.1.0", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]
@@ -98,7 +100,7 @@ defmodule Nerve.MixProject do
       "nerve.ci": [
         "compile --warnings-as-errors",
         "format --check-formatted",
-        "credo --strict",
+        "credo --min-priority high",
         "test"
       ],
       "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],

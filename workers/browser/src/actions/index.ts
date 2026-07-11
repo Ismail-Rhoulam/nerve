@@ -10,6 +10,7 @@ import { follow } from "./follow.js";
 import { like } from "./like.js";
 import { comment } from "./comment.js";
 import { connectionRequest } from "./connectionRequest.js";
+import { message } from "./message.js";
 import type { ActionContext, ActionOutcome } from "./common.js";
 
 export type { ActionContext, ActionOutcome } from "./common.js";
@@ -26,6 +27,8 @@ export function dispatchAction(action: Action, ctx: ActionContext): Promise<Acti
       return comment(ctx);
     case "connection_request":
       return connectionRequest(ctx);
+    case "message":
+      return message(ctx);
     default: {
       const _exhaustive: never = action;
       throw new Error(`unhandled action: ${String(_exhaustive)}`);

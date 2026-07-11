@@ -41,9 +41,8 @@ defmodule Nerve.LLM.HTTPAdapter do
   def classify_fit(profile, targeting) do
     user = "ICP targeting:\n#{Jason.encode!(targeting)}\n\nProfile:\n#{Jason.encode!(profile)}"
 
-    with {:ok, text} <- call(config()[:comment_model], @classify_system, user, max_tokens: 300),
-         {:ok, map} <- decode_json(text) do
-      {:ok, map}
+    with {:ok, text} <- call(config()[:comment_model], @classify_system, user, max_tokens: 300) do
+      decode_json(text)
     end
   end
 
@@ -57,9 +56,8 @@ defmodule Nerve.LLM.HTTPAdapter do
   def classify_handoff(reply, signals) do
     user = "Signals:\n#{Jason.encode!(signals)}\n\nInbound reply:\n#{reply}"
 
-    with {:ok, text} <- call(config()[:message_model], @handoff_system, user, max_tokens: 240),
-         {:ok, map} <- decode_json(text) do
-      {:ok, map}
+    with {:ok, text} <- call(config()[:message_model], @handoff_system, user, max_tokens: 240) do
+      decode_json(text)
     end
   end
 

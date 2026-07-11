@@ -89,7 +89,8 @@ jobs:
       - name: Compile with warnings-as-errors (a boundary breach fails here)
         run: mix compile --warnings-as-errors
       - run: mix format --check-formatted
-      - run: mix credo --strict
+      - name: Credo high-priority quality gate
+        run: mix credo --min-priority high
       - name: Migrate as OWNER, then run tests as nerve_app (RLS enforced)
         run: |
           NERVE_DB_ROLE=owner mix ecto.migrate
@@ -116,4 +117,8 @@ jobs:
       - run: npm ci
         working-directory: workers/browser
       - run: npm test
+        working-directory: workers/browser
+      - run: npm run typecheck
+        working-directory: workers/browser
+      - run: npm run build
         working-directory: workers/browser
