@@ -107,7 +107,8 @@ defmodule Nerve.Workflows do
   `StaleEntryError` on the concurrent-reply path AND fences any in-flight
   `after_action` optimistic update, preventing a mid-flight step from re-scheduling
   the next job after the reply. No-op for terminal, human-owned, missing, or
-  already-paused states.
+  already-paused states except the approval gate, where an inbound reply supersedes
+  the pending approval so a later approval cannot wake automation.
   """
   def halt_for_reply(%Tenant{} = tenant, prospect_id) do
     Tenancy.with_tenant(tenant, fn ->
@@ -115,7 +116,8 @@ defmodule Nerve.Workflows do
         from(s in State,
           where:
             s.prospect_id == ^prospect_id and s.owner_type == "automation" and
-              s.paused == false and s.stage not in ^@terminal_stages
+              s.stage not in ^@terminal_stages and
+              (s.paused == false or s.paused_reason == "awaiting_message_approval")
         ),
         set: [
           paused: true,
@@ -226,6 +228,7 @@ defmodule Nerve.Workflows do
         from(s in State,
           where:
             s.prospect_id == ^prospect_id and s.paused == true and
+              s.paused_reason == "awaiting_message_approval" and
               s.pending_draft_id == ^draft_id
         ),
         set: [
@@ -243,7 +246,12 @@ defmodule Nerve.Workflows do
 
   defp approval_resume_state(prospect_id, draft_id) do
     case Repo.get(State, prospect_id) do
-      %State{paused: false, pending_draft_id: ^draft_id, stage: "outreach_send"} ->
+      %State{
+        paused: false,
+        paused_reason: nil,
+        pending_draft_id: ^draft_id,
+        stage: "outreach_send"
+      } ->
         :already_resumed
 
       _ ->

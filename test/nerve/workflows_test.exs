@@ -103,6 +103,36 @@ defmodule Nerve.WorkflowsTest do
     assert resumed.stage == "outreach_send"
   end
 
+  test "approval does not resume automation after an inbound reply", %{
+    tenant: t,
+    user: u,
+    campaign: c,
+    prospect: p
+  } do
+    {:ok, p} =
+      Prospects.apply_scores(t, p, %{fit_score: 80, fit_band: "priority", warmth_score: 55})
+
+    {:ok, _} = Prospects.update_lifecycle(t, p, %{connected: true})
+    {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
+
+    Enum.each(1..4, fn _ -> step(t, p.id) end)
+    :ok = Workflows.run_step(t, Prospects.get!(t, p.id), Workflows.get_state(t, p.id))
+
+    state = Workflows.get_state(t, p.id)
+    draft = Outreach.get_draft!(t, state.pending_draft_id)
+
+    :ok = Workflows.halt_for_reply(t, p.id)
+    {:ok, approved} = Outreach.approve_draft(t, draft.id, %{"body" => draft.body}, u.id)
+
+    assert :ignore = Workflows.resume_after_approval(t, p.id, approved)
+
+    halted = Workflows.get_state(t, p.id)
+    assert halted.paused
+    assert halted.paused_reason == "inbound_reply"
+    assert halted.stage == "wait_warmth"
+    assert all_enqueued(worker: ActionWorker) == []
+  end
+
   test "an inbound reply halts pending automation and cancels the scheduled action", %{
     tenant: t,
     campaign: c,
