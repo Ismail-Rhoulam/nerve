@@ -72,6 +72,7 @@ defmodule NerveWeb.HandoffsLive do
     <div class="grid gap-6 lg:grid-cols-2">
       <section class="nerve-panel p-5">
         <h2 class="font-semibold">New signal</h2><.form
+          id="handoff-signal-form"
           for={@form}
           phx-submit="save"
           class="mt-4 space-y-4"

@@ -3,8 +3,8 @@ defmodule Nerve.LinkedIn do
   use Boundary, deps: [Nerve, Nerve.Repo, Nerve.Tenancy], exports: [LinkedInAccount]
 
   import Ecto.Query
+  alias Nerve.LinkedIn.{LinkedInAccount, SessionClient}
   alias Nerve.{Repo, Tenancy}
-  alias Nerve.LinkedIn.LinkedInAccount
   alias Nerve.Tenancy.Tenant
 
   def create_account(%Tenant{} = tenant, attrs) do
@@ -38,8 +38,29 @@ defmodule Nerve.LinkedIn do
     })
   end
 
+  def require_reauth(
+        %Tenant{} = tenant,
+        %LinkedInAccount{} = account,
+        reason \\ "reauth_required"
+      ) do
+    update_account(tenant, account, %{
+      status: "paused",
+      health_status: "unhealthy",
+      pause_reason: reason,
+      paused_at: DateTime.utc_now(),
+      last_health_checked_at: DateTime.utc_now()
+    })
+  end
+
   def validate_account(%Tenant{} = tenant, %LinkedInAccount{} = account) do
-    case Nerve.LinkedIn.SessionClient.validate(account) do
+    case validate_connection_material(account) do
+      :ok -> validate_browser_session(tenant, account)
+      {:error, reason} -> fail_validation(tenant, account, reason)
+    end
+  end
+
+  defp validate_browser_session(tenant, account) do
+    case SessionClient.validate(account) do
       :ok ->
         update_account(tenant, account, %{
           status: "active",
@@ -61,10 +82,31 @@ defmodule Nerve.LinkedIn do
     end
   end
 
+  defp validate_connection_material(account) do
+    cond do
+      blank?(account.session_state) -> {:error, :session_state_missing}
+      blank?(account.proxy_url) -> {:error, :proxy_missing}
+      blank?(account.profile_url) -> {:error, :profile_url_missing}
+      true -> :ok
+    end
+  end
+
+  defp fail_validation(tenant, account, reason) do
+    update_account(tenant, account, %{
+      status: "paused",
+      health_status: "unknown",
+      pause_reason: Atom.to_string(reason),
+      paused_at: DateTime.utc_now(),
+      last_health_checked_at: DateTime.utc_now()
+    })
+  end
+
   defp health_from({:session_unhealthy, "challenged"}), do: "challenged"
   defp health_from({:session_unhealthy, "restricted"}), do: "restricted"
   defp health_from({:session_unhealthy, _}), do: "unhealthy"
   defp health_from(_), do: "unhealthy"
+
+  defp blank?(value), do: value in [nil, ""]
 
   defp stringify(map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
 end

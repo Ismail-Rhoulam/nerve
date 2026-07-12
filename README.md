@@ -1,139 +1,110 @@
-<div align="center">
+# Nerve
 
-# ⚡ Nerve
+Nerve is an intent-based LinkedIn lead generation platform. It discovers
+prospects, qualifies them against an editable Ideal Customer Profile (ICP),
+warms qualified relationships through controlled LinkedIn actions, sends
+evidence-backed outreach when the prospect is ready, and hands qualified
+conversations to a human.
 
-**Intent-based lead generation for LinkedIn.**
+Status: automated LinkedIn MVP in development. The authoritative product scope
+is defined in [`.docs/07-pilot.md`](.docs/07-pilot.md).
 
-Find people already showing buying signals — understand why they matter — turn warm intent into qualified leads.
+## Product outcome
 
-[![Status](https://img.shields.io/badge/status-MVP%20development-orange?style=flat-square)](.)
-[![License](https://img.shields.io/badge/license-Proprietary-red?style=flat-square)](.)
+A user can connect a LinkedIn account, define a target market and handoff
+signals, activate a campaign, and supervise qualified conversation handoffs.
+Nerve performs eligible warming and first-touch actions automatically under
+strict account, campaign, prospect, and conversation safety gates.
 
-</div>
+## How the lifecycle works
 
----
+1. Connect and validate a LinkedIn account with a dedicated stable proxy.
+2. Define the ICP, Fit weights, exclusions, and qualification threshold.
+3. Configure an offer, voice, call to action, action policy, and follow-ups.
+4. Define the reply signals that must transfer control to a human.
+5. Discover prospects and retain provenance for collected evidence.
+6. Calculate Fit and disqualify prospects below the threshold.
+7. Warm qualified prospects with paced follow, reaction, comment, and
+   connection actions.
+8. Recalculate Warmth from reciprocal prospect signals, not from Nerve's own
+   outbound actions.
+9. Generate and dispatch personalized outreach after every gate passes.
+10. Synchronize replies, stop thread automation, classify the reply, and create
+    a handoff when a configured or mandatory safety signal matches.
+11. Let the assigned user acknowledge the case and explicitly resume, freeze,
+    or complete the workflow.
 
-## The problem with outbound
+## Scores
 
-Most lead generation starts too cold.
-
-You build a list, filter by title or industry, send messages, and hope a few people care.
-
-Nerve starts from a different question:
-
-> **Who is already giving us a reason to pay attention?**
-
-The goal is not bigger lists. The goal is better moments.
-
----
-
-## What Nerve does
-
-### 🔍 Detect intent signals
-
-Nerve surfaces LinkedIn activity that suggests someone may be relevant, active, or ready:
-
-- Profile engagement and repeated visibility
-- Post interactions — comments, reactions, shares
-- Role and company changes
-- Connection activity
-- Relevant activity around a topic, market, or offer
-
-### 📊 Score leads on two axes
-
-| Dimension | What it measures |
+| Score | Meaning |
 |---|---|
-| **Fit** | Does this person match the target customer profile? |
-| **Intent** | Does their recent activity suggest a good moment to reach out? |
+| Fit | How closely the prospect matches the tenant's ICP. |
+| Warmth | How ready the relationship is, based on reciprocal engagement and timing. |
 
-A good lead is not just someone with the right title.  
-A good lead is someone with the right title, at the right company, showing the right signal, **at the right time.**
+Fit and Warmth are explainable rule-based scores in the MVP. The hosted LLM is
+used only for bounded language tasks such as personalization and structured
+reply classification. It does not replace either score.
 
-### 💡 Explain why a lead matters
+## Architecture
 
-Nerve does not just say "hot lead." It shows the reason:
+- Elixir, Phoenix, LiveView, OTP, and Oban own product decisions, durable
+  workflows, scheduling, and the operator interface.
+- PostgreSQL and TimescaleDB store tenant data, workflow state, jobs, and the
+  append-only PII-free learning event log.
+- A Python/FastAPI sidecar calculates Fit and Warmth and enforces the PII Gate.
+- A Node/TypeScript Playwright worker pool performs one typed LinkedIn browser
+  operation at a time.
+- Docker Compose runs the stack; Caddy terminates HTTP and HTTPS traffic.
 
-- what signal was detected
-- why the person matches the target
-- what changed recently
-- why now may be a good time
-- what outreach angle may make sense
+## Safety model
 
-### ✍️ Help prepare outreach
+- Every operational table is tenant-scoped with forced Row-Level Security.
+- LinkedIn session state and sensitive fields are encrypted at rest.
+- Actions require a healthy account, stable proxy, active campaign, valid
+  business window, remaining quota, prospect cadence, and eligible workflow.
+- Messages, comments, and connection requests use idempotency keys to prevent
+  duplicates after retry or restart.
+- Ambiguous browser outcomes pause automation instead of retrying blindly.
+- An inbound reply halts queued thread actions before classification.
+- Human-owned, handed-off, frozen, completed, or suppressed threads cannot be
+  touched by automation.
+- Learning events pass through the PII Gate before entering the shared plane.
 
-Nerve turns signals into outreach context — lead notes, outreach angles, message drafts, follow-up ideas, reasons to connect — all reviewable before anything is sent.
+## Current implementation
 
-The point is not blind automation. The point is **better timing and better context.**
+Implemented and covered by automated tests:
 
----
+- tenant-scoped authentication and forced-RLS isolation;
+- encrypted LinkedIn account, session, proxy, health, pause, and re-auth state;
+- versioned ICP configuration and explainable Fit/Warmth scoring;
+- discovery and provenance-backed prospect intelligence;
+- campaigns, durable prospect workflows, scheduling, quotas, and idempotent
+  browser action attempts;
+- message review mode, inbox synchronization, configurable handoff signals,
+  atomic ownership transfer, and notifications;
+- Phoenix operator screens, Python scoring/PII sidecar, Playwright worker, and
+  Docker deployment stack.
 
-## How it works
+The MVP is not complete until the full lifecycle passes in an integrated pilot
+with a real LinkedIn test account, a real dedicated proxy, restart/retry checks,
+and zero duplicate or post-handoff actions.
 
+## Outside the MVP
+
+CRM integrations, Slack/Teams/calendar integrations, advanced enterprise roles,
+billing sophistication, trained ML models, Kubernetes, and multi-region hosting
+are intentionally outside the current MVP contract.
+
+## Local verification
+
+```powershell
+mix test
+cd workers/browser
+npm test
+cd ../..
+docker compose exec -T sidecar pytest -q
 ```
-1. Define target customer profile
-2. Track relevant LinkedIn activity and signals
-3. Score people based on fit and intent
-4. Review the strongest leads
-5. Prepare outreach with the right context
-6. Follow up while the signal is still fresh
-```
-
----
-
-## Who it is for
-
-Nerve is for anyone doing LinkedIn-based prospecting where the problem is not *"we need more names"* — but *"we need to know who is worth contacting now."*
-
-- Founders doing direct outbound
-- B2B sales and growth teams
-- Agencies and consultants
-- Recruiters
-- Anyone running warmer outbound campaigns
-
----
-
-## What Nerve is not
-
-| ❌ Not this | ✅ This |
-|---|---|
-| Cold email blaster | Signal-based lead prioritization |
-| List scraper | Intent-driven prospect discovery |
-| Generic CRM | Focused LinkedIn prospecting workflow |
-| Social scheduler | Outreach timing and context engine |
-| Spam tool | Human-in-the-loop qualification |
-
-> Nerve does one thing: turn LinkedIn intent signals into qualified lead opportunities.
-
----
-
-## Product principles
-
-**Intent over volume** — Bigger lists are not always better. Every lead in Nerve has a reason behind it.
-
-**Timing matters** — A weak signal today can be more useful than a perfect profile from six months ago.
-
-**Context beats templates** — Good outreach starts with knowing why this person, why now, and why this message.
-
-**Human control stays in the loop** — Nerve finds, scores, and suggests. The final decision stays with the person doing the outreach.
-
----
-
-## Current status
-
-Nerve is in **MVP development.**
-
-The first version focuses on:
-
-- [x] LinkedIn intent signal tracking
-- [x] Dual-axis lead scoring (fit + intent)
-- [x] Prospect review workflow
-- [x] Outreach context and message draft assistance
-- [x] Simple qualification workflow
-- [ ] Multi-user team support
-- [ ] CRM integrations
-
----
 
 ## License
 
-Proprietary — All rights reserved.
+Proprietary. All rights reserved.

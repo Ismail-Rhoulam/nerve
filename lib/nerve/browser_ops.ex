@@ -194,8 +194,16 @@ defmodule Nerve.BrowserOps do
     {:error, {:outcome_unknown, attempt.id}}
   end
 
-  defp resolve_response(_tenant, _account, _prospect, _action, _attempt, body),
-    do: {:error, {:invalid_worker_response, body}}
+  defp resolve_response(tenant, account, _prospect, _action, attempt, _body) do
+    {:ok, _attempt} =
+      ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
+        error_reason: "invalid worker response",
+        external_evidence: %{"response_shape_valid" => false}
+      })
+
+    LinkedIn.pause_account(tenant, account, "invalid_worker_response")
+    {:error, {:outcome_unknown, attempt.id}}
+  end
 
   defp account_ready(%LinkedInAccount{
          status: "active",

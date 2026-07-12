@@ -33,6 +33,7 @@ defmodule Nerve.Fixtures do
         tenant,
         Enum.into(attrs, %{
           name: "Test account #{System.unique_integer([:positive])}",
+          profile_url: "https://www.linkedin.com/in/test-#{System.unique_integer([:positive])}/",
           session_state: ~s({"cookies":[]}),
           proxy_url: "http://test-proxy.invalid:8000",
           timezone: tenant.timezone,

@@ -37,6 +37,10 @@ config :nerve, Nerve.LLM, adapter: Nerve.LLM.StubAdapter
 config :nerve, Nerve.PIIGate, req_options: [plug: {Req.Test, Nerve.PIIGate}]
 config :nerve, Nerve.Scoring.Client, req_options: [plug: {Req.Test, Nerve.Scoring.Client}]
 config :nerve, Nerve.BrowserOps, req_options: [plug: {Req.Test, Nerve.BrowserOps}]
+
+config :nerve, Nerve.LinkedIn.SessionClient,
+  req_options: [plug: {Req.Test, Nerve.LinkedIn.SessionClient}]
+
 config :nerve, Nerve.Discovery.Client, req_options: [plug: {Req.Test, Nerve.Discovery.Client}]
 
 # Fixed crypto material so HMAC refs are deterministic in tests.

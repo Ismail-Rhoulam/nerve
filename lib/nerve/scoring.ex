@@ -9,7 +9,6 @@ defmodule Nerve.Scoring do
     deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.Prospects, Nerve.Events, Nerve.Targeting],
     exports: [Client]
 
-  require Logger
   alias Nerve.Scoring.Client
   alias Nerve.{Prospects, Events}
   alias Nerve.Prospects.Prospect

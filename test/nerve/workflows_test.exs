@@ -6,7 +6,7 @@ defmodule Nerve.WorkflowsTest do
   """
   use Nerve.DataCase, async: false
 
-  alias Nerve.{Workflows, Prospects, Outreach}
+  alias Nerve.{LinkedIn, Outreach, Prospects, Workflows}
   alias Nerve.Workflows.ActionWorker
 
   setup do
@@ -121,5 +121,33 @@ defmodule Nerve.WorkflowsTest do
     assert state.paused_reason == "inbound_reply"
     # The core invariant: a reply cancels pending automation — no job remains.
     assert all_enqueued(worker: ActionWorker) == []
+  end
+
+  test "an invalid browser response pauses the account and requires reconciliation", %{
+    tenant: tenant,
+    campaign: campaign,
+    prospect: prospect
+  } do
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      Req.Test.json(conn, %{"unexpected" => "response"})
+    end)
+
+    prospect = qualify_fit(tenant, prospect)
+    {:ok, _state} = Workflows.start_campaign_prospect(tenant, campaign, prospect)
+
+    assert {:cancel, "action outcome requires reconciliation"} =
+             Workflows.run_step(
+               tenant,
+               Prospects.get!(tenant, prospect.id),
+               Workflows.get_state(tenant, prospect.id)
+             )
+
+    state = Workflows.get_state(tenant, prospect.id)
+    account = LinkedIn.get_account!(tenant, campaign.linkedin_account_id)
+
+    assert state.paused
+    assert state.paused_reason == "action_outcome_unknown"
+    assert account.status == "paused"
+    assert account.pause_reason == "invalid_worker_response"
   end
 end

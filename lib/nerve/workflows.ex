@@ -203,15 +203,58 @@ defmodule Nerve.Workflows do
   end
 
   def resume_after_approval(%Tenant{} = tenant, prospect_id, draft) do
-    case get_state(tenant, prospect_id) do
-      %State{paused: true, pending_draft_id: id} = state
-      when id == draft.id and draft.status == "approved" ->
-        update_state(tenant, state, %{paused: false, paused_reason: nil, stage: "outreach_send"})
-        replace_next(tenant.id, prospect_id, 0)
-        :ok
+    if draft.status == "approved",
+      do: resume_approved_draft(tenant, prospect_id, draft.id),
+      else: :ignore
+  end
+
+  defp resume_approved_draft(tenant, prospect_id, draft_id) do
+    Tenancy.with_tenant(tenant, fn ->
+      case mark_approval_resumed(prospect_id, draft_id) do
+        :resumed -> enqueue_approved_draft_resume(tenant.id, prospect_id)
+        :already_resumed -> :ok
+        :not_current -> :ignore
+      end
+    end)
+  end
+
+  defp mark_approval_resumed(prospect_id, draft_id) do
+    now = DateTime.utc_now()
+
+    {updated, _} =
+      Repo.update_all(
+        from(s in State,
+          where:
+            s.prospect_id == ^prospect_id and s.paused == true and
+              s.pending_draft_id == ^draft_id
+        ),
+        set: [
+          paused: false,
+          paused_reason: nil,
+          stage: "outreach_send",
+          next_action_at: now,
+          updated_at: now
+        ],
+        inc: [lock_version: 1]
+      )
+
+    if updated == 1, do: :resumed, else: approval_resume_state(prospect_id, draft_id)
+  end
+
+  defp approval_resume_state(prospect_id, draft_id) do
+    case Repo.get(State, prospect_id) do
+      %State{paused: false, pending_draft_id: ^draft_id, stage: "outreach_send"} ->
+        :already_resumed
 
       _ ->
-        :ignore
+        :not_current
+    end
+  end
+
+  defp enqueue_approved_draft_resume(tenant_id, prospect_id) do
+    case replace_next(tenant_id, prospect_id, 0) do
+      {:ok, _job} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
