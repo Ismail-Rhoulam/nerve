@@ -29,7 +29,7 @@ defmodule Nerve.BrowserOpsTest do
       Req.Test.json(conn, success_response("worker-refreshed"))
     end)
 
-    assert {:ok, :done} = dispatch(ctx, ctx.account, "geo-contract")
+    assert {:ok, :done} = dispatch(ctx, ctx.account, "geo-contract-valid")
   end
 
   test "a connection edit between account load and dispatch fences the stale snapshot", ctx do
@@ -86,7 +86,7 @@ defmodule Nerve.BrowserOpsTest do
     end)
 
     assert {:error, {:proxy_verification_failed, "proxy_egress_mismatch"}} =
-             dispatch(ctx, ctx.account, "rotated-egress")
+             dispatch(ctx, ctx.account, "rotated-egress-valid")
 
     updated = LinkedIn.get_account!(ctx.tenant, ctx.account.id)
     assert updated.status == "paused"

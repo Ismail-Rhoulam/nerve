@@ -172,6 +172,15 @@ defmodule Nerve.WorkflowsTest do
     prospect: prospect
   } do
     {_prospect, approved} = reach_approved_message(tenant, user, campaign, prospect)
+
+    {:ok, _stale_job} =
+      %{tenant_id: tenant.id, prospect_id: prospect.id}
+      |> ActionWorker.new(
+        unique: false,
+        scheduled_at: DateTime.add(DateTime.utc_now(), 86_400, :second)
+      )
+      |> Oban.insert()
+
     [existing_job] = all_enqueued(worker: ActionWorker)
 
     assert {:error, {:approval_resume_failed, :forced_insert_failure}} =
