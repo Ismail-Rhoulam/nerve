@@ -5,12 +5,13 @@
  */
 
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   checkSessionHealth,
   ensureSessionsDir,
+  installSessionState,
   isSafeUserId,
   saveSession,
   sessionPathFor,
@@ -41,6 +42,23 @@ describe("session paths", () => {
 });
 
 describe("storageState save roundtrip", () => {
+  it("uses collision-resistant temporary files for simultaneous writes", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "nerve-sessions-"));
+    tempDirs.push(dir);
+    const storagePath = path.join(dir, "account-1.json");
+    const first = { cookies: [{ name: "li_at", value: "one" }], origins: [] };
+    const second = { cookies: [{ name: "li_at", value: "two" }], origins: [] };
+
+    await Promise.all([
+      installSessionState(storagePath, first),
+      installSessionState(storagePath, second),
+    ]);
+
+    const saved = JSON.parse(await readFile(storagePath, "utf8"));
+    expect(["one", "two"]).toContain(saved.cookies[0].value);
+    expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
   it("saves to the same path it would load from, indexedDB opt-in", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "nerve-sessions-"));
     tempDirs.push(dir);

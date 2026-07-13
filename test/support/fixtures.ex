@@ -1,7 +1,8 @@
 defmodule Nerve.Fixtures do
   @moduledoc "Test fixtures for tenants, operators, prospects, accounts, and campaigns."
 
-  alias Nerve.{Accounts, Campaigns, LinkedIn, Prospects, Targeting, Tenancy}
+  alias Nerve.{Accounts, Campaigns, LinkedIn, Prospects, Repo, Targeting, Tenancy}
+  alias Nerve.LinkedIn.ProxyAssignment
 
   def unique_slug, do: "ws-#{System.unique_integer([:positive])}"
 
@@ -44,6 +45,31 @@ defmodule Nerve.Fixtures do
       )
 
     {:ok, account} = LinkedIn.update_connection(tenant, account, %{proxy_url: account.proxy_url})
+    hex = String.replace(account.id, "-", "")
+
+    egress_ip =
+      "2001:db8:#{String.slice(hex, 0, 4)}:#{String.slice(hex, 4, 4)}:" <>
+        "#{String.slice(hex, 8, 4)}:#{String.slice(hex, 12, 4)}::1"
+
+    fingerprint =
+      :crypto.hash(:sha256, "#{account.id}:#{egress_ip}") |> Base.encode16(case: :lower)
+
+    Tenancy.with_tenant(tenant, fn ->
+      assignment = Repo.get!(ProxyAssignment, account.id)
+
+      {:ok, _assignment} =
+        assignment
+        |> ProxyAssignment.changeset(%{
+          verified_egress_ip: egress_ip,
+          verified_fingerprint: fingerprint,
+          verified_timezone: account.timezone,
+          verified_country: "MA",
+          verified_at: DateTime.utc_now(),
+          verified_connection_version: account.connection_version
+        })
+        |> Repo.update()
+    end)
+
     account
   end
 

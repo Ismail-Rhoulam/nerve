@@ -77,6 +77,7 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
         "egress_timezone" => account.timezone,
         "egress_country" => "MA",
         "proxy_fingerprint" => String.duplicate("a", 64),
+        "connection_version" => account.connection_version,
         "storage_state" => %{"cookies" => [], "origins" => []}
       })
     end)

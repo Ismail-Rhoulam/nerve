@@ -378,4 +378,63 @@ defmodule Nerve.WorkflowsTest do
     assert account.status == "paused"
     assert account.pause_reason == "invalid_worker_response"
   end
+
+  test "normal state advance and replacement job roll back together and recover once", %{
+    tenant: tenant,
+    campaign: campaign,
+    prospect: prospect
+  } do
+    prospect = qualify_fit(tenant, prospect)
+    {:ok, state} = Workflows.start_campaign_prospect(tenant, campaign, prospect)
+    assert [_job] = all_enqueued(worker: ActionWorker)
+
+    assert {:error, {:workflow_transition_failed, :injected_insert_failure}} =
+             Workflows.transition_and_schedule(tenant, state, %{stage: "like"}, 60,
+               insert_job: fn _changeset -> {:error, :injected_insert_failure} end
+             )
+
+    unchanged = Workflows.get_state(tenant, prospect.id)
+    assert unchanged.stage == "follow"
+    assert unchanged.lock_version == state.lock_version
+    assert [_job] = all_enqueued(worker: ActionWorker)
+
+    assert {:ok, advanced} =
+             Workflows.transition_and_schedule(tenant, unchanged, %{stage: "like"}, 60)
+
+    assert advanced.stage == "like"
+    assert advanced.next_action_at
+    assert [_job] = all_enqueued(worker: ActionWorker)
+  end
+
+  test "a rotated proxy egress pauses the workflow before its action", %{
+    tenant: tenant,
+    campaign: campaign,
+    prospect: prospect
+  } do
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      conn
+      |> Plug.Conn.put_status(502)
+      |> Req.Test.json(%{
+        "outcome" => "failed_safe",
+        "session_health" => "ok",
+        "error" => "proxy_egress_mismatch",
+        "external_evidence" => %{"mutation_attempted" => false}
+      })
+    end)
+
+    prospect = qualify_fit(tenant, prospect)
+    {:ok, _state} = Workflows.start_campaign_prospect(tenant, campaign, prospect)
+
+    assert {:cancel, "LinkedIn proxy verification failed"} =
+             Workflows.run_step(
+               tenant,
+               Prospects.get!(tenant, prospect.id),
+               Workflows.get_state(tenant, prospect.id)
+             )
+
+    state = Workflows.get_state(tenant, prospect.id)
+    assert state.paused
+    assert state.paused_reason == "proxy_egress_mismatch"
+    assert all_enqueued(worker: ActionWorker) == []
+  end
 end

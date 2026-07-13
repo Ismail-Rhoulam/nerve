@@ -16,6 +16,7 @@
  */
 
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StorageStateSchema, type SessionHealth, type StorageState } from "./types.js";
 
@@ -148,7 +149,7 @@ export async function installSessionState(
 ): Promise<void> {
   const state = StorageStateSchema.parse(storageState);
   await mkdir(path.dirname(storageStatePath), { recursive: true });
-  const temporaryPath = `${storageStatePath}.${process.pid}.${Date.now()}.tmp`;
+  const temporaryPath = `${storageStatePath}.${randomUUID()}.tmp`;
   await writeFile(temporaryPath, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
   try {
     await rename(temporaryPath, storageStatePath);

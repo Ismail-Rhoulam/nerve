@@ -24,7 +24,12 @@ export interface MockLog {
   contextClosed: boolean;
   browserClosed: boolean;
   launchedWith?: { storageStatePath: string; proxy: PlaywrightProxy; locale: string; timezoneId: string };
-  newContextWith?: { storageState?: string; proxy?: PlaywrightProxy };
+  newContextWith?: {
+    storageState?: string;
+    proxy?: PlaywrightProxy;
+    locale?: string;
+    timezoneId?: string;
+  };
   loadedStorageState?: StorageState;
 }
 
@@ -158,10 +163,17 @@ class MockBrowser implements BrowserLike {
     private readonly log: MockLog,
     private readonly opts: Required<MockOptions>,
   ) {}
-  async newContext(opts: { storageState?: string; proxy?: PlaywrightProxy }): Promise<BrowserContextLike> {
+  async newContext(opts: {
+    storageState?: string;
+    proxy?: PlaywrightProxy;
+    locale?: string;
+    timezoneId?: string;
+  }): Promise<BrowserContextLike> {
     this.log.newContextWith = {
       ...(opts.storageState !== undefined ? { storageState: opts.storageState } : {}),
       ...(opts.proxy !== undefined ? { proxy: opts.proxy } : {}),
+      ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
+      ...(opts.timezoneId !== undefined ? { timezoneId: opts.timezoneId } : {}),
     };
     if (opts.storageState) {
       this.log.loadedStorageState = JSON.parse(await readFile(opts.storageState, "utf8"));

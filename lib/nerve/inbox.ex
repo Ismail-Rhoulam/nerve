@@ -33,14 +33,28 @@ defmodule Nerve.Inbox do
   alias Nerve.Tenancy.Tenant
 
   def sync_account(%Tenant{} = tenant, %LinkedInAccount{} = account) do
-    case Jason.decode(account.session_state) do
-      {:ok, storage_state} ->
-        request_sync(tenant, account, storage_state)
+    LinkedIn.with_locked_connection(tenant, account.id, fn current, assignment ->
+      with :ok <-
+             LinkedIn.dispatch_connection_status(
+               current,
+               assignment,
+               account.connection_version
+             ),
+           {:ok, storage_state} <- Jason.decode(current.session_state) do
+        request_sync(tenant, current, storage_state)
+      else
+        {:error, :linkedin_account_unavailable} ->
+          {:error, :linkedin_account_unavailable}
 
-      _ ->
-        LinkedIn.require_reauth(tenant, account, "invalid_session_state")
-        {:error, {:reauth_required, "invalid_session_state"}}
-    end
+        {:error, %Jason.DecodeError{}} ->
+          LinkedIn.require_reauth(tenant, current, "invalid_session_state")
+          {:error, {:reauth_required, "invalid_session_state"}}
+
+        {:error, reason} ->
+          LinkedIn.pause_account(tenant, current, Atom.to_string(reason))
+          {:error, {:connection_not_verified, reason}}
+      end
+    end)
   end
 
   defp request_sync(tenant, account, storage_state) do
@@ -49,7 +63,8 @@ defmodule Nerve.Inbox do
            account.proxy_url,
            storage_state,
            account.locale,
-           account.timezone
+           account.timezone,
+           account.connection_version
          ) do
       {:ok, %{"ok" => true, "messages" => messages, "storage_state" => refreshed}} ->
         persist_sync(tenant, account, messages, refreshed)

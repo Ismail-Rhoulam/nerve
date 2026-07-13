@@ -25,7 +25,16 @@ const ProxyUrlSchema = z
   .max(2048)
   .refine((value) => ["http:", "https:", "socks5:"].includes(new URL(value).protocol), {
     message: "unsupported proxy scheme",
+  })
+  .refine((value) => hasExplicitPort(value), {
+    message: "proxy URL must include an explicit port",
   });
+
+function hasExplicitPort(value: string): boolean {
+  const authority = value.split("://", 2)[1]?.split(/[/?#]/, 1)[0] ?? "";
+  const hostPort = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+  return /^\[[^\]]+\]:\d+$/.test(hostPort) || /:\d+$/.test(hostPort);
+}
 
 export const StorageStateSchema = z
   .object({
@@ -93,6 +102,11 @@ export const ExecuteRequestSchema = z.object({
   params: ParamsSchema.default({}),
   proxy_url: ProxyUrlSchema,
   storage_state: StorageStateSchema,
+  locale: z.string().min(2).max(35),
+  timezone_id: z.string().min(1).max(64),
+  connection_version: z.number().int().positive(),
+  expected_egress_ip: z.string().ip(),
+  expected_proxy_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   dry_run: z.boolean().default(false),
 });
 export type ExecuteRequest = z.infer<typeof ExecuteRequestSchema>;
@@ -120,6 +134,9 @@ export interface ExternalEvidence {
   mutation_control: string | null;
   mutation_attempted: boolean;
   dry_run: boolean;
+  egress_ip?: string;
+  egress_timezone?: string;
+  proxy_fingerprint?: string;
 }
 
 /** Success response: the action ran (or was simulated under dry_run). */
@@ -153,6 +170,7 @@ export const InboxSyncRequestSchema = z.object({
   storage_state: StorageStateSchema,
   locale: z.string().min(2).max(35),
   timezone_id: z.string().min(1).max(64),
+  connection_version: z.number().int().positive(),
   max_threads: z.number().int().min(1).max(100).default(25),
 });
 export type InboxSyncRequest = z.infer<typeof InboxSyncRequestSchema>;
@@ -177,6 +195,7 @@ export const SessionValidationRequestSchema = z.object({
   expected_egress_ip: z.string().max(64).nullable().optional(),
   locale: z.string().min(2).max(35),
   timezone_id: z.string().min(1).max(64),
+  connection_version: z.number().int().positive(),
 });
 export type SessionValidationRequest = z.infer<typeof SessionValidationRequestSchema>;
 
@@ -190,6 +209,7 @@ export type SessionValidationResponse =
       egress_timezone: string;
       egress_country: string | null;
       proxy_fingerprint: string;
+      connection_version: number;
       storage_state: StorageState;
     }
   | {

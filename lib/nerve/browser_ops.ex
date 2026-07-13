@@ -43,15 +43,32 @@ defmodule Nerve.BrowserOps do
     key = Keyword.fetch!(opts, :idempotency_key)
     dry_run = Keyword.get(opts, :dry_run, false)
 
-    with :ok <- account_ready(account),
-         {:ok, attempt} <-
-           create_or_reject_existing(tenant, account, campaign, action, key, params) do
-      execute_attempt(tenant, account, prospect, action, attempt, key, params, dry_run)
-    else
-      {:already, :succeeded} -> {:ok, :already_succeeded}
-      {:already, outcome} -> {:error, {:attempt_already_resolved, outcome}}
-      {:error, reason} -> {:error, reason}
-    end
+    LinkedIn.with_locked_connection(tenant, account.id, fn current, assignment ->
+      with :ok <-
+             LinkedIn.dispatch_connection_status(
+               current,
+               assignment,
+               account.connection_version
+             ),
+           {:ok, attempt} <-
+             create_or_reject_existing(tenant, current, campaign, action, key, params) do
+        execute_attempt(
+          tenant,
+          current,
+          assignment,
+          prospect,
+          action,
+          attempt,
+          %{key: key, params: params, dry_run: dry_run}
+        )
+      else
+        {:already, :succeeded} -> {:ok, :already_succeeded}
+        {:already, outcome} -> {:error, {:attempt_already_resolved, outcome}}
+        {:error, :linkedin_account_unavailable} -> {:error, :linkedin_account_unavailable}
+        {:error, :attempt_creation_failed} -> {:error, :attempt_creation_failed}
+        {:error, reason} -> fail_closed_connection(tenant, current, reason)
+      end
+    end)
   end
 
   def emit_pool_telemetry do
@@ -91,7 +108,15 @@ defmodule Nerve.BrowserOps do
     end
   end
 
-  defp execute_attempt(tenant, account, prospect, action, attempt, key, params, dry_run) do
+  defp execute_attempt(
+         tenant,
+         account,
+         assignment,
+         prospect,
+         action,
+         attempt,
+         request
+       ) do
     with {:ok, storage_state} <- Jason.decode(account.session_state),
          result <-
            Client.execute(%{
@@ -99,11 +124,16 @@ defmodule Nerve.BrowserOps do
              user_id: account.id,
              linkedin_account_id: account.id,
              action_attempt_id: attempt.id,
-             idempotency_key: key,
-             params: stringify(params),
+             idempotency_key: request.key,
+             params: stringify(request.params),
              proxy_url: account.proxy_url,
              storage_state: storage_state,
-             dry_run: dry_run
+             locale: account.locale,
+             timezone_id: account.timezone,
+             connection_version: account.connection_version,
+             expected_egress_ip: assignment.verified_egress_ip,
+             expected_proxy_fingerprint: assignment.verified_fingerprint,
+             dry_run: request.dry_run
            }) do
       case result do
         {:ok, response} ->
@@ -189,11 +219,21 @@ defmodule Nerve.BrowserOps do
         error_reason: body["error"] || body["session_health"]
       })
 
-    if body["reauth_required"] do
-      LinkedIn.pause_account(tenant, account, "session_#{body["session_health"]}")
-      {:error, {:reauth_required, body["session_health"]}}
-    else
-      {:error, {:failed_safe, body["error"]}}
+    cond do
+      body["reauth_required"] ->
+        LinkedIn.pause_account(tenant, account, "session_#{body["session_health"]}")
+        {:error, {:reauth_required, body["session_health"]}}
+
+      body["error"] in [
+        "proxy_egress_mismatch",
+        "proxy_fingerprint_mismatch",
+        "proxy_timezone_mismatch"
+      ] ->
+        LinkedIn.pause_account(tenant, account, body["error"])
+        {:error, {:proxy_verification_failed, body["error"]}}
+
+      true ->
+        {:error, {:failed_safe, body["error"]}}
     end
   end
 
@@ -226,15 +266,10 @@ defmodule Nerve.BrowserOps do
     {:error, {:outcome_unknown, attempt.id}}
   end
 
-  defp account_ready(%LinkedInAccount{
-         status: "active",
-         health_status: "healthy",
-         proxy_url: proxy
-       })
-       when is_binary(proxy),
-       do: :ok
-
-  defp account_ready(_account), do: {:error, :linkedin_account_unavailable}
+  defp fail_closed_connection(tenant, account, reason) do
+    LinkedIn.pause_account(tenant, account, Atom.to_string(reason))
+    {:error, {:connection_not_verified, reason}}
+  end
 
   defp emit_action_event(tenant, prospect, action) do
     case @action_events[action] do

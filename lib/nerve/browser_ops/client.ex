@@ -30,7 +30,15 @@ defmodule Nerve.BrowserOps.Client do
     end
   end
 
-  def sync_inbox(account_id, proxy_url, storage_state, locale, timezone_id, max_threads \\ 25) do
+  def sync_inbox(
+        account_id,
+        proxy_url,
+        storage_state,
+        locale,
+        timezone_id,
+        connection_version,
+        max_threads \\ 25
+      ) do
     req = Req.new(base_url: pool_url(), receive_timeout: 90_000) |> Req.merge(req_options())
 
     case Req.post(req,
@@ -41,6 +49,7 @@ defmodule Nerve.BrowserOps.Client do
              storage_state: storage_state,
              locale: locale,
              timezone_id: timezone_id,
+             connection_version: connection_version,
              max_threads: max_threads
            }
          ) do

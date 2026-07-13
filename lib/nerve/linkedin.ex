@@ -10,6 +10,7 @@ defmodule Nerve.LinkedIn do
   alias Nerve.Tenancy.Tenant
 
   @connection_fields ~w(profile_url session_state proxy_url timezone locale)
+  @proxy_verification_max_age_seconds 15 * 60
 
   def create_account(%Tenant{} = tenant, attrs) do
     Tenancy.with_tenant(tenant, fn ->
@@ -27,24 +28,29 @@ defmodule Nerve.LinkedIn do
 
   def update_connection(%Tenant{} = tenant, %LinkedInAccount{} = account, attrs) do
     attrs = stringify(attrs)
-    changed? = Enum.any?(@connection_fields, &materially_changed?(account, attrs, &1))
-
-    attrs =
-      if changed? do
-        Map.merge(attrs, %{
-          "status" => "paused",
-          "health_status" => "unknown",
-          "pause_reason" => "connection_material_changed",
-          "paused_at" => DateTime.utc_now()
-        })
-      else
-        attrs
-      end
 
     Repo.transaction(fn ->
       Repo.set_tenant!(tenant.id)
 
-      with {:ok, updated} <- account |> LinkedInAccount.changeset(attrs) |> Repo.update(),
+      current =
+        Repo.one!(from(a in LinkedInAccount, where: a.id == ^account.id, lock: "FOR UPDATE"))
+
+      changed? = Enum.any?(@connection_fields, &materially_changed?(current, attrs, &1))
+
+      attrs =
+        if changed? do
+          Map.merge(attrs, %{
+            "connection_version" => current.connection_version + 1,
+            "status" => "paused",
+            "health_status" => "unknown",
+            "pause_reason" => "connection_material_changed",
+            "paused_at" => DateTime.utc_now()
+          })
+        else
+          attrs
+        end
+
+      with {:ok, updated} <- current |> LinkedInAccount.changeset(attrs) |> Repo.update(),
            {:ok, _assignment} <- sync_proxy_assignment(tenant, updated, attrs, changed?) do
         updated
       else
@@ -70,6 +76,86 @@ defmodule Nerve.LinkedIn do
     Tenancy.with_tenant(tenant, fn -> Repo.get(ProxyAssignment, account.id) end)
   end
 
+  @doc "Runs an account operation while its account and proxy rows are locked."
+  def with_locked_connection(%Tenant{} = tenant, account_id, fun) when is_function(fun, 2) do
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+
+      account =
+        Repo.one(from(a in LinkedInAccount, where: a.id == ^account_id, lock: "FOR UPDATE"))
+
+      case account do
+        nil ->
+          {:error, :linkedin_account_not_found}
+
+        account ->
+          assignment =
+            Repo.one(
+              from(p in ProxyAssignment,
+                where: p.linkedin_account_id == ^account.id,
+                lock: "FOR UPDATE"
+              )
+            )
+
+          fun.(account, assignment)
+      end
+    end)
+    |> case do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def dispatch_connection_status(account, assignment, expected_version) do
+    with :ok <- matching_connection_version(account, expected_version),
+         :ok <- active_account(account),
+         :ok <- matching_assignment(account, assignment),
+         :ok <- complete_verification(assignment),
+         :ok <- verified_connection_version(account, assignment),
+         :ok <- matching_timezone(account, assignment) do
+      fresh_verification(assignment)
+    end
+  end
+
+  defp matching_connection_version(%{connection_version: version}, version), do: :ok
+  defp matching_connection_version(_account, _version), do: {:error, :connection_version_changed}
+
+  defp active_account(%{status: "active", health_status: "healthy"}), do: :ok
+  defp active_account(_account), do: {:error, :linkedin_account_unavailable}
+
+  defp matching_assignment(_account, nil), do: {:error, :proxy_verification_missing}
+
+  defp matching_assignment(account, assignment) do
+    if assignment.status == "active" and assignment.proxy_url == account.proxy_url,
+      do: :ok,
+      else: {:error, :proxy_assignment_mismatch}
+  end
+
+  defp complete_verification(assignment) do
+    if assignment.verified_at && assignment.verified_egress_ip &&
+         assignment.verified_fingerprint,
+       do: :ok,
+       else: {:error, :proxy_verification_missing}
+  end
+
+  defp verified_connection_version(account, assignment) do
+    if assignment.verified_connection_version == account.connection_version,
+      do: :ok,
+      else: {:error, :connection_version_unverified}
+  end
+
+  defp matching_timezone(account, assignment) do
+    if assignment.verified_timezone == account.timezone,
+      do: :ok,
+      else: {:error, :proxy_timezone_mismatch}
+  end
+
+  defp fresh_verification(assignment) do
+    if verification_stale?(assignment.verified_at, DateTime.utc_now()),
+      do: {:error, :proxy_verification_stale},
+      else: :ok
+  end
+
   def pause_account(%Tenant{} = tenant, %LinkedInAccount{} = account, reason) do
     update_account(tenant, account, %{
       status: "paused",
@@ -93,21 +179,22 @@ defmodule Nerve.LinkedIn do
   end
 
   def validate_account(%Tenant{} = tenant, %LinkedInAccount{} = account) do
-    assignment = proxy_assignment(tenant, account)
-
-    case validate_connection_material(account, assignment) do
-      :ok -> validate_browser_session(tenant, account, assignment)
-      {:error, reason} -> fail_validation(tenant, account, reason)
-    end
+    with_locked_connection(tenant, account.id, fn current, assignment ->
+      case validate_connection_material(current, assignment) do
+        :ok -> validate_browser_session(tenant, current, assignment)
+        {:error, reason} -> fail_validation(tenant, current, reason)
+      end
+    end)
   end
 
-  def persist_refreshed_session(
-        %Tenant{} = tenant,
-        %LinkedInAccount{} = account,
-        storage_state
-      )
-      when is_map(storage_state) do
-    update_account(tenant, account, %{session_state: Jason.encode!(storage_state)})
+  defp verification_stale?(verified_at, now) do
+    age = DateTime.diff(now, verified_at, :second)
+    age < -60 or age > proxy_verification_max_age_seconds()
+  end
+
+  defp proxy_verification_max_age_seconds do
+    Application.get_env(:nerve, __MODULE__, [])
+    |> Keyword.get(:proxy_verification_max_age_seconds, @proxy_verification_max_age_seconds)
   end
 
   defp validate_browser_session(tenant, account, assignment) do
@@ -127,6 +214,15 @@ defmodule Nerve.LinkedIn do
     end
   end
 
+  def persist_refreshed_session(
+        %Tenant{} = tenant,
+        %LinkedInAccount{} = account,
+        storage_state
+      )
+      when is_map(storage_state) do
+    update_account(tenant, account, %{session_state: Jason.encode!(storage_state)})
+  end
+
   defp validate_connection_material(account, assignment) do
     cond do
       blank?(account.session_state) -> {:error, :session_state_missing}
@@ -139,40 +235,37 @@ defmodule Nerve.LinkedIn do
     end
   end
 
-  defp persist_validated_connection(tenant, account, assignment, result) do
-    Repo.transaction(fn ->
-      Repo.set_tenant!(tenant.id)
-      now = DateTime.utc_now()
+  defp persist_validated_connection(_tenant, account, assignment, result) do
+    now = DateTime.utc_now()
 
-      assignment_attrs = %{
-        verified_egress_ip: result["egress_ip"],
-        verified_fingerprint: result["proxy_fingerprint"],
-        verified_timezone: result["egress_timezone"],
-        verified_country: result["egress_country"],
-        verified_at: now,
-        status: "active"
-      }
+    assignment_attrs = %{
+      verified_egress_ip: result["egress_ip"],
+      verified_fingerprint: result["proxy_fingerprint"],
+      verified_timezone: result["egress_timezone"],
+      verified_country: result["egress_country"],
+      verified_at: now,
+      verified_connection_version: account.connection_version,
+      status: "active"
+    }
 
-      account_attrs = %{
-        status: "active",
-        health_status: "healthy",
-        session_state: Jason.encode!(result["storage_state"]),
-        pause_reason: nil,
-        paused_at: nil,
-        last_health_checked_at: now,
-        warmup_started_on: account.warmup_started_on || Date.utc_today()
-      }
+    account_attrs = %{
+      status: "active",
+      health_status: "healthy",
+      session_state: Jason.encode!(result["storage_state"]),
+      pause_reason: nil,
+      paused_at: nil,
+      last_health_checked_at: now,
+      warmup_started_on: account.warmup_started_on || Date.utc_today()
+    }
 
-      with {:ok, _} <- assignment |> ProxyAssignment.changeset(assignment_attrs) |> Repo.update(),
-           {:ok, updated} <- account |> LinkedInAccount.changeset(account_attrs) |> Repo.update() do
-        updated
-      else
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
-    |> case do
-      {:ok, updated} -> {:ok, updated}
-      {:error, reason} -> {:error, reason}
+    case assignment
+         |> ProxyAssignment.changeset(assignment_attrs)
+         |> Repo.update(mode: :savepoint) do
+      {:ok, _assignment} ->
+        account |> LinkedInAccount.changeset(account_attrs) |> Repo.update()
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -191,7 +284,8 @@ defmodule Nerve.LinkedIn do
               verified_fingerprint: nil,
               verified_timezone: nil,
               verified_country: nil,
-              verified_at: nil
+              verified_at: nil,
+              verified_connection_version: nil
             },
             else: %{}
 

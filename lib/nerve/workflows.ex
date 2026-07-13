@@ -58,9 +58,8 @@ defmodule Nerve.Workflows do
              linkedin_account_id: account.id
            }),
          {:ok, state} <- ensure_state(tenant, campaign, conversation, prospect),
-         {:ok, _pid} <- start_process(tenant, prospect),
-         {:ok, _job} <- replace_next(tenant.id, prospect.id, 0) do
-      {:ok, state}
+         {:ok, _pid} <- start_process(tenant, prospect) do
+      transition_and_schedule(tenant, state, %{}, 0)
     end
   end
 
@@ -154,26 +153,23 @@ defmodule Nerve.Workflows do
   end
 
   def resume_after_handoff(%Tenant{} = tenant, prospect_id) do
-    Tenancy.with_tenant(tenant, fn ->
-      case Repo.get(State, prospect_id) do
-        nil ->
-          {:error, :workflow_not_found}
+    case get_state(tenant, prospect_id) do
+      nil ->
+        {:error, :workflow_not_found}
 
-        state ->
-          {:ok, updated} =
-            state
-            |> State.changeset(%{
-              owner_type: "automation",
-              stage: "followup_wait",
-              paused: false,
-              paused_reason: nil
-            })
-            |> Repo.update()
-
-          replace_next(tenant.id, prospect_id, 0)
-          {:ok, updated}
-      end
-    end)
+      state ->
+        transition_and_schedule(
+          tenant,
+          state,
+          %{
+            owner_type: "automation",
+            stage: "followup_wait",
+            paused: false,
+            paused_reason: nil
+          },
+          0
+        )
+    end
   end
 
   def resolve_handoff!(tenant, prospect_id, "resume") do
@@ -290,33 +286,58 @@ defmodule Nerve.Workflows do
              idempotency_key: idempotency_key(state, action)
            ) do
       after_action(tenant, prospect, state, action, next_stage, intelligence_id)
-      :ok
     else
       {:error, {:outcome_unknown, _attempt_id}} ->
-        update_state(tenant, state, %{paused: true, paused_reason: "action_outcome_unknown"})
-        {:cancel, "action outcome requires reconciliation"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "action_outcome_unknown",
+          "action outcome requires reconciliation"
+        )
 
       {:error, {:reauth_required, _}} ->
-        update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
-        {:cancel, "LinkedIn session requires reauthentication"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "session_reauth_required",
+          "LinkedIn session requires reauthentication"
+        )
+
+      {:error, {:proxy_verification_failed, reason}} ->
+        pause_and_cancel(tenant, state, reason, "LinkedIn proxy verification failed")
+
+      {:error, {:connection_not_verified, reason}} ->
+        pause_and_cancel(
+          tenant,
+          state,
+          Atom.to_string(reason),
+          "LinkedIn connection not verified"
+        )
 
       {:error, :account_unavailable} ->
-        update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
-
-        {:cancel, "LinkedIn account unavailable"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "linkedin_account_unavailable",
+          "LinkedIn account unavailable"
+        )
 
       {:error, :linkedin_account_unavailable} ->
-        update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
-
-        {:cancel, "LinkedIn account unavailable"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "linkedin_account_unavailable",
+          "LinkedIn account unavailable"
+        )
 
       {:error, cap} when cap in [:daily_cap, :weekly_cap] ->
-        schedule_state(tenant, state, seconds_to_tomorrow())
-        {:cancel, Atom.to_string(cap)}
+        case schedule_state(tenant, state, seconds_to_tomorrow()) do
+          :ok -> {:cancel, Atom.to_string(cap)}
+          {:error, reason} -> {:error, reason}
+        end
 
       {:error, reason} when reason in [:no_relevant_post, :no_commentable_post] ->
         after_action(tenant, prospect, state, action, next_stage, nil)
-        :ok
 
       {:error, {:failed_safe, _reason}} ->
         update_state(tenant, state, %{
@@ -333,7 +354,6 @@ defmodule Nerve.Workflows do
 
   defp execute_plan(tenant, _prospect, state, {:wait, seconds}) do
     schedule_state(tenant, state, seconds)
-    :ok
   end
 
   defp execute_plan(tenant, prospect, state, {:outreach, campaign_id}) do
@@ -353,13 +373,10 @@ defmodule Nerve.Workflows do
         {:ok, draft} =
           Outreach.create_draft(tenant, prospect, "message", body, %{generated_by: "llm"})
 
-        update_state(tenant, state, %{
-          paused: true,
+        pause_state(tenant, state, %{
           paused_reason: "awaiting_message_approval",
           pending_draft_id: draft.id
         })
-
-        :ok
 
       {:error, reason} ->
         {:error, reason}
@@ -376,24 +393,47 @@ defmodule Nerve.Workflows do
              idempotency_key: idempotency_key(state, action)
            ) do
       after_action(tenant, prospect, state, action, next_stage, nil)
-      :ok
     else
       {:error, {:outcome_unknown, _}} ->
-        update_state(tenant, state, %{paused: true, paused_reason: "action_outcome_unknown"})
-        {:cancel, "message outcome requires reconciliation"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "action_outcome_unknown",
+          "message outcome requires reconciliation"
+        )
 
       {:error, {:reauth_required, _}} ->
-        update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
-        {:cancel, "LinkedIn session requires reauthentication"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "session_reauth_required",
+          "LinkedIn session requires reauthentication"
+        )
+
+      {:error, {:proxy_verification_failed, reason}} ->
+        pause_and_cancel(tenant, state, reason, "LinkedIn proxy verification failed")
+
+      {:error, {:connection_not_verified, reason}} ->
+        pause_and_cancel(
+          tenant,
+          state,
+          Atom.to_string(reason),
+          "LinkedIn connection not verified"
+        )
 
       {:error, reason} when reason in [:account_unavailable, :linkedin_account_unavailable] ->
-        update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
-
-        {:cancel, "LinkedIn account unavailable"}
+        pause_and_cancel(
+          tenant,
+          state,
+          "linkedin_account_unavailable",
+          "LinkedIn account unavailable"
+        )
 
       {:error, cap} when cap in [:daily_cap, :weekly_cap] ->
-        schedule_state(tenant, state, seconds_to_tomorrow())
-        {:cancel, Atom.to_string(cap)}
+        case schedule_state(tenant, state, seconds_to_tomorrow()) do
+          :ok -> {:cancel, Atom.to_string(cap)}
+          {:error, reason} -> {:error, reason}
+        end
 
       {:error, {:failed_safe, _reason}} ->
         update_state(tenant, state, %{
@@ -409,8 +449,7 @@ defmodule Nerve.Workflows do
   end
 
   defp execute_plan(tenant, _prospect, state, :done) do
-    update_state(tenant, state, %{stage: "done", next_action_at: nil})
-    :ok
+    transition_result(transition_and_schedule(tenant, state, %{stage: "done"}, nil))
   end
 
   defp stage_plan(_prospect, %State{stage: "follow"}), do: {:action, :follow, "like"}
@@ -512,19 +551,16 @@ defmodule Nerve.Workflows do
       target_intelligence_id: intelligence_id
     }
 
-    if next_stage in @terminal_stages do
-      update_state(tenant, state, Map.put(attrs, :next_action_at, nil))
-    else
-      seconds = cadence_seconds()
+    result =
+      if next_stage in @terminal_stages do
+        transition_and_schedule(tenant, state, attrs, nil)
+      else
+        seconds = cadence_seconds()
 
-      update_state(
-        tenant,
-        state,
-        Map.put(attrs, :next_action_at, DateTime.add(DateTime.utc_now(), seconds, :second))
-      )
+        transition_and_schedule(tenant, state, attrs, seconds)
+      end
 
-      replace_next(tenant.id, prospect.id, seconds)
-    end
+    transition_result(result)
   end
 
   defp ensure_state(tenant, campaign, conversation, prospect) do
@@ -556,12 +592,6 @@ defmodule Nerve.Workflows do
     end
   end
 
-  defp replace_next(tenant_id, prospect_id, delay_seconds) do
-    with {:ok, _deleted_count} <- delete_pending_jobs(prospect_id) do
-      enqueue_next(tenant_id, prospect_id, delay_seconds)
-    end
-  end
-
   defp delete_pending_jobs(prospect_id) do
     query =
       Oban.Job.query(
@@ -581,18 +611,87 @@ defmodule Nerve.Workflows do
         period: :infinity,
         fields: [:worker, :args],
         keys: [:prospect_id],
-        states: [:available, :scheduled, :executing, :retryable, :suspended]
+        states: [:available, :scheduled, :retryable, :suspended]
       ]
     )
   end
 
   defp schedule_state(tenant, state, seconds) do
-    update_state(tenant, state, %{
-      next_action_at: DateTime.add(DateTime.utc_now(), seconds, :second)
-    })
-
-    replace_next(tenant.id, state.prospect_id, seconds)
+    transition_result(transition_and_schedule(tenant, state, %{}, seconds))
   end
+
+  @doc false
+  def transition_and_schedule(tenant, state, attrs, delay_seconds, opts \\ []) do
+    insert_job = Keyword.get(opts, :insert_job, &Oban.insert/1)
+
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+
+      current =
+        Repo.one(from(s in State, where: s.prospect_id == ^state.prospect_id, lock: "FOR UPDATE"))
+
+      cond do
+        is_nil(current) ->
+          Repo.rollback(:workflow_not_found)
+
+        current.lock_version != state.lock_version ->
+          Repo.rollback(:stale_workflow_state)
+
+        true ->
+          apply_scheduled_transition(
+            current,
+            attrs,
+            delay_seconds,
+            tenant.id,
+            insert_job
+          )
+      end
+    end)
+    |> case do
+      {:ok, updated} -> {:ok, updated}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp apply_scheduled_transition(current, attrs, delay_seconds, tenant_id, insert_job) do
+    next_action_at =
+      if is_integer(delay_seconds),
+        do: DateTime.add(DateTime.utc_now(), delay_seconds, :second),
+        else: nil
+
+    with {:ok, _deleted_count} <- delete_pending_jobs(current.prospect_id),
+         {:ok, _job} <-
+           maybe_insert_next_job(insert_job, tenant_id, current.prospect_id, delay_seconds),
+         {:ok, updated} <-
+           current
+           |> State.changeset(Map.put(attrs, :next_action_at, next_action_at))
+           |> Repo.update() do
+      updated
+    else
+      {:error, reason} -> Repo.rollback({:workflow_transition_failed, reason})
+    end
+  end
+
+  defp maybe_insert_next_job(_insert_job, _tenant_id, _prospect_id, nil), do: {:ok, nil}
+
+  defp maybe_insert_next_job(insert_job, tenant_id, prospect_id, delay_seconds) do
+    insert_job.(next_job_changeset(tenant_id, prospect_id, delay_seconds))
+  end
+
+  defp pause_state(tenant, state, attrs) do
+    attrs = Map.merge(attrs, %{paused: true})
+    transition_result(transition_and_schedule(tenant, state, attrs, nil))
+  end
+
+  defp pause_and_cancel(tenant, state, reason, message) do
+    case pause_state(tenant, state, %{paused_reason: reason}) do
+      :ok -> {:cancel, message}
+      {:error, transition_reason} -> {:error, transition_reason}
+    end
+  end
+
+  defp transition_result({:ok, _state}), do: :ok
+  defp transition_result({:error, reason}), do: {:error, reason}
 
   defp update_state(tenant, state, attrs) do
     Tenancy.with_tenant(tenant, fn -> state |> State.changeset(attrs) |> Repo.update!() end)

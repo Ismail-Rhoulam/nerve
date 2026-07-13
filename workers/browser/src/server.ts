@@ -14,6 +14,7 @@
  */
 
 import Fastify from "fastify";
+import { withAccountMutex } from "./accountMutex.js";
 import { SlotPool } from "./pool.js";
 import { runAction, type RunActionDeps } from "./runAction.js";
 import { runDiscover, type RunDiscoverDeps } from "./runDiscover.js";
@@ -116,7 +117,7 @@ export function buildServer(config: ServerConfig) {
       const req = parsed.data;
 
       // One /execute performs exactly ONE atomic action, inside one slot.
-      return pool.run(async () => {
+      return withAccountMutex(req.linkedin_account_id, () => pool.run(async () => {
         const deps: RunActionDeps = {
           launcher: config.launcher,
           ...(config.sessionPath ? { sessionPath: config.sessionPath } : {}),
@@ -168,7 +169,7 @@ export function buildServer(config: ServerConfig) {
           };
           return failed;
         }
-      });
+      }));
     },
   );
 
@@ -228,7 +229,7 @@ export function buildServer(config: ServerConfig) {
         return { error: "invalid_request", details: parsed.error.flatten() };
       }
 
-      return pool.run(async () => {
+      return withAccountMutex(parsed.data.linkedin_account_id, () => pool.run(async () => {
         try {
           return await runSessionValidation(parsed.data, {
             launcher: config.launcher,
@@ -241,7 +242,7 @@ export function buildServer(config: ServerConfig) {
             details: err instanceof Error ? err.message : String(err),
           };
         }
-      });
+      }));
     },
   );
 
@@ -254,7 +255,7 @@ export function buildServer(config: ServerConfig) {
         return { error: "invalid_request", details: parsed.error.flatten() };
       }
 
-      return pool.run(async () => {
+      return withAccountMutex(parsed.data.linkedin_account_id, () => pool.run(async () => {
         try {
           return await runInboxSync(parsed.data, {
             launcher: config.launcher,
@@ -264,7 +265,7 @@ export function buildServer(config: ServerConfig) {
           reply.code(502);
           return { error: "inbox_sync_failed", details: err instanceof Error ? err.message : String(err) };
         }
-      });
+      }));
     },
   );
 

@@ -16,6 +16,7 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
     field :proxy_url, Nerve.EncryptedBinary, redact: true
     field :timezone, :string, default: "Etc/UTC"
     field :locale, :string, default: "en-US"
+    field :connection_version, :integer, default: 1
     field :status, :string, default: "paused"
     field :health_status, :string, default: "unknown"
     field :warmup_started_on, :date
@@ -36,6 +37,7 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
       :proxy_url,
       :timezone,
       :locale,
+      :connection_version,
       :status,
       :health_status,
       :warmup_started_on,
@@ -115,13 +117,28 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
       case URI.parse(value) do
         %URI{scheme: scheme, host: host, port: port}
         when scheme in ["http", "https", "socks5"] and is_binary(host) and host != "" and
-               (is_nil(port) or (port > 0 and port < 65_536)) ->
-          []
+               is_integer(port) and port > 0 and port < 65_536 ->
+          if explicit_proxy_port?(value),
+            do: [],
+            else: [proxy_url: "must include an explicit port"]
 
         _ ->
           [proxy_url: "must contain a supported scheme, host, and valid port"]
       end
     end)
+  end
+
+  defp explicit_proxy_port?(value) do
+    authority =
+      value
+      |> String.split("://", parts: 2)
+      |> List.last()
+      |> String.split(~r{[/?#]}, parts: 2)
+      |> List.first()
+      |> String.split("@")
+      |> List.last()
+
+    Regex.match?(~r/^\[[^\]]+\]:\d+$/, authority) or Regex.match?(~r/:\d+$/, authority)
   end
 
   defp validate_session_state(changeset) do

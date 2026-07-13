@@ -9,6 +9,7 @@
 import { describe, it, expect } from "vitest";
 import { assertLoopbackHost, buildServer, type ServerConfig } from "../src/server.js";
 import { makeMockLauncher, type MockOptions } from "./mockPlaywright.js";
+import { proxyFingerprint } from "../src/egress.js";
 import path from "node:path";
 
 function makeApp(slots = 4, mockOpts: MockOptions = {}) {
@@ -32,6 +33,14 @@ const validBody = {
   idempotency_key: "linkedin-account-1:attempt-1",
   proxy_url: "http://u:p@gw.example.com:8000",
   storage_state: { cookies: [], origins: [] },
+  locale: "en-US",
+  timezone_id: "UTC",
+  connection_version: 1,
+  expected_egress_ip: "203.0.113.10",
+  expected_proxy_fingerprint: proxyFingerprint(
+    "http://u:p@gw.example.com:8000",
+    "203.0.113.10",
+  ),
   params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
   dry_run: true,
 };
@@ -99,6 +108,17 @@ describe("POST /execute — schema validation", () => {
     await app.close();
   });
 
+  it("422 when the proxy endpoint omits its explicit port", async () => {
+    const app = makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { ...validBody, proxy_url: "http://u:p@gw.example.com" },
+    });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
+
   it.each(["linkedin_account_id", "action_attempt_id", "idempotency_key"])(
     "422 when required attempt metadata %s is missing",
     async (field) => {
@@ -110,6 +130,21 @@ describe("POST /execute — schema validation", () => {
       await app.close();
     },
   );
+
+  it.each([
+    "locale",
+    "timezone_id",
+    "connection_version",
+    "expected_egress_ip",
+    "expected_proxy_fingerprint",
+  ])("422 when required connection evidence %s is missing", async (field) => {
+    const app = makeApp();
+    const payload = { ...validBody } as Record<string, unknown>;
+    delete payload[field];
+    const res = await app.inject({ method: "POST", url: "/execute", payload });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
 
   it("422 on a non-URL profile/post param", async () => {
     const app = makeApp();
@@ -187,6 +222,14 @@ describe("POST /execute — defaults", () => {
         idempotency_key: "linkedin-account-2:attempt-2",
         proxy_url: "http://u:p@gw.example.com:8000",
         storage_state: { cookies: [], origins: [] },
+        locale: "en-US",
+        timezone_id: "UTC",
+        connection_version: 1,
+        expected_egress_ip: "203.0.113.10",
+        expected_proxy_fingerprint: proxyFingerprint(
+          "http://u:p@gw.example.com:8000",
+          "203.0.113.10",
+        ),
         params: { profile_url: "https://www.linkedin.com/in/someone/" },
       },
     });
@@ -219,6 +262,7 @@ describe("POST /inbox/sync", () => {
     storage_state: { cookies: [], origins: [] },
     locale: "en-US",
     timezone_id: "UTC",
+    connection_version: 1,
     max_threads: 25,
   };
 
@@ -262,6 +306,7 @@ describe("POST /session/validate", () => {
     expected_profile_url: "https://www.linkedin.com/in/test-account/",
     locale: "en-US",
     timezone_id: "UTC",
+    connection_version: 1,
   };
 
   it("loads the submitted state and verifies current identity plus egress", async () => {

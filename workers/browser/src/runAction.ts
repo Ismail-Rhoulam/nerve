@@ -15,6 +15,11 @@
 
 import { dispatchAction, type ActionContext } from "./actions/index.js";
 import { OutcomeUnknownError } from "./actions/common.js";
+import {
+  PreDispatchEgressError,
+  proxyFingerprint,
+  readEgressIdentity,
+} from "./egress.js";
 import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
@@ -32,12 +37,6 @@ import type { ExecuteRequest, ExecuteResponse, ExternalEvidence, WorkerEvent } f
 const LAUNCH_ARGS = ["--disable-dev-shm-usage", "--js-flags=--max-old-space-size=512"];
 const ACTION_TIMEOUT_MS = 45_000;
 
-/** Default geo when Elixir does not pass one. Elixir SHOULD derive it from the
- * proxy assignment; this is only a safe fallback, never a geo-inconsistency source
- * (US locale + UTC is neutral). */
-const DEFAULT_LOCALE = "en-US";
-const DEFAULT_TIMEZONE = "UTC";
-
 export interface RunActionDeps {
   launcher: BrowserLauncher;
   /** Override the per-account storageState path resolver (tests inject a temp dir). */
@@ -50,9 +49,8 @@ export async function runAction(
 ): Promise<ExecuteResponse> {
   const proxy = resolveProxy(req.proxy_url);
   const storageStatePath = (deps.sessionPath ?? sessionPathFor)(req.linkedin_account_id);
-  const locale = typeof req.params.locale === "string" ? req.params.locale : DEFAULT_LOCALE;
-  const timezoneId =
-    typeof req.params.timezone_id === "string" ? req.params.timezone_id : DEFAULT_TIMEZONE;
+  const locale = req.locale;
+  const timezoneId = req.timezone_id;
 
   let browser: BrowserLike | undefined;
   let context: BrowserContextLike | undefined;
@@ -90,6 +88,20 @@ export async function runAction(
       };
     }
 
+    // Verify the live route in this exact context immediately before dispatch.
+    // Any mismatch is classified before the action module can navigate or click.
+    const egress = await readEgressIdentity(page);
+    const fingerprint = proxyFingerprint(req.proxy_url, egress.ip);
+    if (egress.ip !== req.expected_egress_ip) {
+      throw new PreDispatchEgressError("proxy_egress_mismatch", egress, fingerprint);
+    }
+    if (fingerprint !== req.expected_proxy_fingerprint) {
+      throw new PreDispatchEgressError("proxy_fingerprint_mismatch", egress, fingerprint);
+    }
+    if (egress.timezone !== req.timezone_id) {
+      throw new PreDispatchEgressError("proxy_timezone_mismatch", egress, fingerprint);
+    }
+
     const ctx: ActionContext = {
       page,
       userId: req.user_id,
@@ -115,11 +127,22 @@ export async function runAction(
       storage_state: storageState,
     };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const error = err instanceof PreDispatchEgressError
+      ? err.code
+      : err instanceof Error ? err.message : String(err);
     const unknownEvidence =
       err instanceof OutcomeUnknownError ? err.externalEvidence : completedEvidence;
     const outcome = unknownEvidence ? "outcome_unknown" : "failed_safe";
-    const externalEvidence = unknownEvidence ?? baseEvidence(req, null, false);
+    const externalEvidence = unknownEvidence ?? {
+      ...baseEvidence(req, null, false),
+      ...(err instanceof PreDispatchEgressError
+        ? {
+            egress_ip: err.identity.ip,
+            egress_timezone: err.identity.timezone,
+            proxy_fingerprint: err.fingerprint,
+          }
+        : {}),
+    };
     const events: WorkerEvent[] = [
       {
         event_type: outcome === "outcome_unknown" ? "action_outcome_unknown" : "action_failed_safe",

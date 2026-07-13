@@ -16,6 +16,7 @@ defmodule Nerve.LinkedIn.ProxyAssignment do
     field :verified_timezone, :string
     field :verified_country, :string
     field :verified_at, :utc_datetime_usec
+    field :verified_connection_version, :integer
     timestamps(type: :utc_datetime_usec)
   end
 
@@ -33,10 +34,15 @@ defmodule Nerve.LinkedIn.ProxyAssignment do
       :verified_fingerprint,
       :verified_timezone,
       :verified_country,
-      :verified_at
+      :verified_at,
+      :verified_connection_version
     ])
     |> validate_required([:tenant_id, :linkedin_account_id, :proxy_url])
     |> validate_inclusion(:status, ~w(active provisioning failed))
     |> validate_length(:verified_fingerprint, is: 64)
+    |> unique_constraint(:verified_egress_ip,
+      name: :proxy_assignments_one_active_egress,
+      message: "is already assigned to another active LinkedIn account"
+    )
   end
 end

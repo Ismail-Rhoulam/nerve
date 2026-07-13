@@ -8,6 +8,7 @@
 import { describe, it, expect } from "vitest";
 import { runAction } from "../src/runAction.js";
 import { ExecuteRequestSchema } from "../src/types.js";
+import { proxyFingerprint } from "../src/egress.js";
 import { makeMockLauncher } from "./mockPlaywright.js";
 import path from "node:path";
 
@@ -23,6 +24,14 @@ function req(overrides: Record<string, unknown> = {}) {
     idempotency_key: "linkedin-account-1:attempt-1",
     proxy_url: "http://puser:ppass@gw.example.com:8000",
     storage_state: { cookies: [], origins: [] },
+    locale: "en-US",
+    timezone_id: "UTC",
+    connection_version: 1,
+    expected_egress_ip: "203.0.113.10",
+    expected_proxy_fingerprint: proxyFingerprint(
+      "http://puser:ppass@gw.example.com:8000",
+      "203.0.113.10",
+    ),
     params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
     dry_run: false,
     ...overrides,
@@ -185,6 +194,8 @@ describe("runAction — happy path", () => {
     expect(log.launchedWith?.proxy.username).toBe("puser");
     expect(log.newContextWith?.proxy?.server).toBe("http://gw.example.com:8000");
     expect(log.newContextWith?.storageState).toBe(sessionPath("linkedin-account-1"));
+    expect(log.newContextWith?.locale).toBe("en-US");
+    expect(log.newContextWith?.timezoneId).toBe("UTC");
   });
 
   it("loads the exact submitted state and returns the refreshed state", async () => {
@@ -206,6 +217,21 @@ describe("runAction — happy path", () => {
 });
 
 describe("runAction — action failure", () => {
+  it("fails before every click when the live proxy egress rotated", async () => {
+    const { launcher, log } = makeMockLauncher({ egressIp: "203.0.113.99" });
+
+    const res = await runAction(req(), { launcher, sessionPath });
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      error: "proxy_egress_mismatch",
+      external_evidence: { mutation_attempted: false, egress_ip: "203.0.113.99" },
+    });
+    expect(log.clicks).toBe(0);
+    expect(log.typed).toHaveLength(0);
+  });
+
   it("reports a pre-click selector failure as failed_safe after closing", async () => {
     // Controls invisible => the action handler throws 'button not visible'.
     const { launcher, log } = makeMockLauncher({ controlsVisible: false });

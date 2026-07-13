@@ -42,25 +42,7 @@ defmodule Nerve.Repo.Migrations.HardenLinkedInConnectionIdentity do
   end
 
   def down do
-    drop_if_exists index(:proxy_assignments, [:verified_fingerprint],
-                     name: :proxy_assignments_one_active_fingerprint
-                   )
-
-    drop_if_exists index(:proxy_assignments, [:tenant_id])
-    execute("ALTER TABLE proxy_assignments DROP CONSTRAINT proxy_assignments_pkey")
-    execute("ALTER TABLE proxy_assignments ADD PRIMARY KEY (tenant_id)")
-
-    alter table(:proxy_assignments) do
-      remove :verified_at
-      remove :verified_country
-      remove :verified_timezone
-      remove :verified_fingerprint
-      remove :verified_egress_ip
-      remove :linkedin_account_id
-    end
-
-    alter table(:linkedin_accounts) do
-      remove :locale
-    end
+    raise "irreversible migration: proxy assignments are now account-scoped; " <>
+            "downgrading would collapse multiple LinkedIn accounts onto one tenant key"
   end
 end

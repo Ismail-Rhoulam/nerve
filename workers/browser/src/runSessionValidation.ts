@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { isIP } from "node:net";
+import { proxyFingerprint, readEgressIdentity } from "./egress.js";
 import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
@@ -12,7 +11,6 @@ import {
 } from "./session.js";
 import type { SessionValidationRequest, SessionValidationResponse } from "./types.js";
 
-const EGRESS_CHECK_URL = process.env.EGRESS_CHECK_URL ?? "https://ipapi.co/json/";
 const CURRENT_IDENTITY_URL = "https://www.linkedin.com/in/me/";
 
 export interface RunSessionValidationDeps {
@@ -84,25 +82,13 @@ export async function runSessionValidation(
       egress_timezone: egress.timezone,
       egress_country: egress.country,
       proxy_fingerprint: fingerprint,
+      connection_version: req.connection_version,
       storage_state: storageState,
     };
   } finally {
     await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
   }
-}
-
-async function readEgressIdentity(page: Awaited<ReturnType<BrowserContextLike["newPage"]>>) {
-  await page.goto(EGRESS_CHECK_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
-  const raw = await page.locator("body").first().textContent({ timeout: 10_000 });
-  if (!raw) throw new Error("proxy egress response was empty");
-
-  const body = JSON.parse(raw) as Record<string, unknown>;
-  const ip = typeof body.ip === "string" ? body.ip : "";
-  const timezone = typeof body.timezone === "string" ? body.timezone : "";
-  const country = typeof body.country_code === "string" ? body.country_code : null;
-  if (!isIP(ip) || !timezone) throw new Error("proxy egress response was invalid");
-  return { ip, timezone, country };
 }
 
 function canonicalProfile(value: string): { identifier: string; url: string } | null {
@@ -112,11 +98,4 @@ function canonicalProfile(value: string): { identifier: string; url: string } | 
   if (!match?.[1]) return null;
   const identifier = decodeURIComponent(match[1]).toLowerCase();
   return { identifier, url: `https://www.linkedin.com/in/${encodeURIComponent(identifier)}/` };
-}
-
-function proxyFingerprint(proxyUrl: string, egressIp: string): string {
-  const url = new URL(proxyUrl);
-  const port = url.port || (url.protocol === "https:" ? "443" : "80");
-  const endpoint = `${url.protocol}//${url.username}@${url.hostname.toLowerCase()}:${port}|${egressIp}`;
-  return createHash("sha256").update(endpoint).digest("hex");
 }
