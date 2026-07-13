@@ -15,9 +15,9 @@
  * them; tests inject a mock that satisfies them too — no real LinkedIn in tests.
  */
 
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { SessionHealth } from "./types.js";
+import { StorageStateSchema, type SessionHealth, type StorageState } from "./types.js";
 
 /** Where per-user storageState JSON lives (a mounted volume in prod). */
 export const SESSIONS_DIR = process.env.SESSIONS_DIR ?? "/var/lib/nerve/sessions";
@@ -58,7 +58,7 @@ export interface PageLike {
 export interface BrowserContextLike {
   newPage(): Promise<PageLike>;
   setDefaultTimeout(ms: number): void;
-  storageState(opts: { path: string; indexedDB?: boolean }): Promise<unknown>;
+  storageState(opts?: { path?: string; indexedDB?: boolean }): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -132,8 +132,35 @@ export async function ensureSessionsDir(dir: string = SESSIONS_DIR): Promise<voi
 export async function saveSession(
   context: BrowserContextLike,
   storageStatePath: string,
+): Promise<StorageState> {
+  const state = StorageStateSchema.parse(await context.storageState({ indexedDB: true }));
+  await installSessionState(storageStatePath, state);
+  return state;
+}
+
+/**
+ * Install the encrypted database value as the exact storageState Playwright will
+ * hydrate. The temporary file lives beside the destination so rename is atomic.
+ */
+export async function installSessionState(
+  storageStatePath: string,
+  storageState: StorageState,
 ): Promise<void> {
-  await context.storageState({ path: storageStatePath, indexedDB: true });
+  const state = StorageStateSchema.parse(storageState);
+  await mkdir(path.dirname(storageStatePath), { recursive: true });
+  const temporaryPath = `${storageStatePath}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(temporaryPath, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
+  try {
+    await rename(temporaryPath, storageStatePath);
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (process.platform !== "win32" || !["EEXIST", "EPERM"].includes(String(code))) throw error;
+
+    // Linux (the production runtime) uses the atomic replacement above. Windows
+    // needs this local development fallback when the destination already exists.
+    await rm(storageStatePath, { force: true });
+    await rename(temporaryPath, storageStatePath);
+  }
 }
 
 /**

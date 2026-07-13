@@ -5,13 +5,20 @@ defmodule NerveWeb.LinkedInAccountsLive do
   alias Nerve.{LinkedIn, Scheduler}
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, _session, %{assigns: %{current_user: %{role: "admin"}}} = socket) do
     {:ok,
      socket
      |> assign(page_title: "LinkedIn accounts")
      |> assign(account_form: to_form(%{}, as: "account"))
      |> assign(connection_form: to_form(%{}, as: "connection"))
      |> load_accounts()}
+  end
+
+  def mount(_params, _session, socket) do
+    {:ok,
+     socket
+     |> put_flash(:error, "Administrator access is required for LinkedIn credentials.")
+     |> redirect(to: ~p"/")}
   end
 
   @impl true
@@ -50,9 +57,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
          "Add a session, proxy, profile URL, or timezone before saving."
        )}
     else
-      attrs = maybe_pause_for_connection_change(attrs)
-
-      case LinkedIn.update_account(tenant, account, attrs) do
+      case LinkedIn.update_connection(tenant, account, attrs) do
         {:ok, updated} ->
           {:noreply,
            socket
@@ -79,7 +84,10 @@ defmodule NerveWeb.LinkedInAccountsLive do
       {:ok, %{status: "active"}} ->
         {:noreply,
          socket
-         |> put_flash(:info, "LinkedIn session, proxy, and dry-run health check are valid.")
+         |> put_flash(
+           :info,
+           "Authenticated LinkedIn identity and dedicated proxy egress are verified."
+         )
          |> load_accounts()}
 
       {:ok, updated} ->
@@ -116,7 +124,12 @@ defmodule NerveWeb.LinkedInAccountsLive do
       |> then(&LinkedIn.require_reauth(tenant, &1))
 
     {:noreply,
-     socket |> put_flash(:info, "LinkedIn account marked for re-auth.") |> load_accounts()}
+     socket
+     |> put_flash(
+       :info,
+       "Re-auth required. Paste a fresh Playwright storageState below, save it, then validate."
+     )
+     |> load_accounts()}
   end
 
   @impl true
@@ -209,7 +222,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
               phx-value-id={row.account.id}
               class="border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
             >
-              <.icon name="hero-key" class="size-4" /> Re-auth
+              <.icon name="hero-key" class="size-4" /> Require re-auth
             </.button>
             <.button
               :if={row.account.status == "active"}
@@ -231,6 +244,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
           />
           <.fact label="Proxy" value={proxy_label(row.account.proxy_url)} icon="hero-globe-alt" />
           <.fact label="Timezone" value={row.account.timezone} icon="hero-clock" />
+          <.fact label="Locale" value={row.account.locale} icon="hero-language" />
           <.fact label="Daily left" value={row.daily_remaining} icon="hero-bolt" />
         </div>
 
@@ -262,6 +276,12 @@ defmodule NerveWeb.LinkedInAccountsLive do
               label="Playwright storageState JSON"
               placeholder={session_placeholder(row.account)}
               rows="4"
+            />
+            <.input
+              name="connection[locale]"
+              value=""
+              label="Browser locale"
+              placeholder={row.account.locale}
             />
             <.input
               name="connection[timezone]"
@@ -304,20 +324,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
   defp connection_attrs(params) do
     params
     |> compact()
-    |> Map.take(["profile_url", "proxy_url", "session_state", "timezone"])
-  end
-
-  defp maybe_pause_for_connection_change(attrs) do
-    if Map.has_key?(attrs, "proxy_url") or Map.has_key?(attrs, "session_state") do
-      Map.merge(attrs, %{
-        "status" => "paused",
-        "health_status" => "unknown",
-        "pause_reason" => "connection_material_changed",
-        "paused_at" => DateTime.utc_now()
-      })
-    else
-      attrs
-    end
+    |> Map.take(["profile_url", "proxy_url", "session_state", "locale", "timezone"])
   end
 
   attr :label, :string, required: true

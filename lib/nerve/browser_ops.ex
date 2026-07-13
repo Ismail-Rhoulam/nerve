@@ -13,12 +13,12 @@ defmodule Nerve.BrowserOps do
     ],
     exports: [Client]
 
-  alias Nerve.{Events, LinkedIn, ActionAttempts}
-  alias Nerve.Tenancy.Tenant
-  alias Nerve.LinkedIn.LinkedInAccount
-  alias Nerve.Campaigns.Campaign
-  alias Nerve.Prospects.Prospect
+  alias Nerve.{ActionAttempts, Events, LinkedIn}
   alias Nerve.BrowserOps.Client
+  alias Nerve.Campaigns.Campaign
+  alias Nerve.LinkedIn.LinkedInAccount
+  alias Nerve.Prospects.Prospect
+  alias Nerve.Tenancy.Tenant
 
   @action_events %{
     "follow" => "followed",
@@ -92,63 +92,84 @@ defmodule Nerve.BrowserOps do
   end
 
   defp execute_attempt(tenant, account, prospect, action, attempt, key, params, dry_run) do
-    case Client.execute(
-           action,
-           account.id,
-           account.id,
-           attempt.id,
-           key,
-           stringify(params),
-           account.proxy_url,
-           dry_run
-         ) do
-      {:ok, response} ->
-        resolve_response(tenant, account, prospect, action, attempt, response)
+    with {:ok, storage_state} <- Jason.decode(account.session_state),
+         result <-
+           Client.execute(%{
+             action: action,
+             user_id: account.id,
+             linkedin_account_id: account.id,
+             action_attempt_id: attempt.id,
+             idempotency_key: key,
+             params: stringify(params),
+             proxy_url: account.proxy_url,
+             storage_state: storage_state,
+             dry_run: dry_run
+           }) do
+      case result do
+        {:ok, response} ->
+          resolve_response(tenant, account, prospect, action, attempt, response)
 
-      {:error, {:transport, reason}} ->
+        {:error, {:transport, reason}} ->
+          {:ok, _} =
+            ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
+              error_reason: inspect(reason),
+              external_evidence: %{"transport_response_missing" => true}
+            })
+
+          LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
+          {:error, {:outcome_unknown, attempt.id}}
+
+        {:error, {:http, _status, _body} = reason} ->
+          # An UNEXPECTED worker status (not 200/409/502/422) is ambiguous: the click
+          # may have landed. Fail closed — record outcome_unknown and pause the account
+          # rather than treat it as a safe failure that would be auto-retried into a
+          # possible duplicate mutation.
+          {:ok, _} =
+            ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
+              error_reason: inspect(reason),
+              external_evidence: %{"unexpected_worker_status" => true}
+            })
+
+          LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
+          {:error, {:outcome_unknown, attempt.id}}
+
+        {:error, reason} ->
+          {:ok, _} =
+            ActionAttempts.resolve(tenant, attempt, "failed_safe", %{
+              error_reason: inspect(reason)
+            })
+
+          {:error, reason}
+      end
+    else
+      _ ->
         {:ok, _} =
-          ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
-            error_reason: inspect(reason),
-            external_evidence: %{"transport_response_missing" => true}
+          ActionAttempts.resolve(tenant, attempt, "failed_safe", %{
+            error_reason: "invalid encrypted storageState"
           })
 
-        LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
-        {:error, {:outcome_unknown, attempt.id}}
-
-      {:error, {:http, _status, _body} = reason} ->
-        # An UNEXPECTED worker status (not 200/409/502/422) is ambiguous: the click
-        # may have landed. Fail closed — record outcome_unknown and pause the account
-        # rather than treat it as a safe failure that would be auto-retried into a
-        # possible duplicate mutation.
-        {:ok, _} =
-          ActionAttempts.resolve(tenant, attempt, "outcome_unknown", %{
-            error_reason: inspect(reason),
-            external_evidence: %{"unexpected_worker_status" => true}
-          })
-
-        LinkedIn.pause_account(tenant, account, "action_outcome_unknown")
-        {:error, {:outcome_unknown, attempt.id}}
-
-      {:error, reason} ->
-        {:ok, _} =
-          ActionAttempts.resolve(tenant, attempt, "failed_safe", %{error_reason: inspect(reason)})
-
-        {:error, reason}
+        LinkedIn.require_reauth(tenant, account, "invalid_session_state")
+        {:error, {:reauth_required, "invalid_session_state"}}
     end
   end
 
   defp resolve_response(
          tenant,
-         _account,
+         account,
          prospect,
          action,
          attempt,
-         %{"outcome" => "succeeded"} = body
+         %{"outcome" => "succeeded", "storage_state" => storage_state} = body
        ) do
     {:ok, _} =
       ActionAttempts.resolve(tenant, attempt, "succeeded", %{
         external_evidence: body["external_evidence"] || %{}
       })
+
+    case LinkedIn.persist_refreshed_session(tenant, account, storage_state) do
+      {:ok, _account} -> :ok
+      {:error, _reason} -> LinkedIn.pause_account(tenant, account, "session_persistence_failed")
+    end
 
     emit_action_event(tenant, prospect, action)
     {:ok, :done}

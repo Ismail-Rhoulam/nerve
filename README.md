@@ -20,7 +20,8 @@ strict account, campaign, prospect, and conversation safety gates.
 
 1. Connect and validate a LinkedIn account with a dedicated stable proxy.
 2. Define the ICP, Fit weights, exclusions, and qualification threshold.
-3. Configure an offer, voice, call to action, action policy, and follow-ups.
+3. Configure an offer, voice, call to action, and action policy. Follow-up
+   execution remains a pending MVP item.
 4. Define the reply signals that must transfer control to a human.
 5. Discover prospects and retain provenance for collected evidence.
 6. Calculate Fit and disqualify prospects below the threshold.
@@ -30,7 +31,7 @@ strict account, campaign, prospect, and conversation safety gates.
    outbound actions.
 9. Generate and dispatch personalized outreach after every gate passes.
 10. Synchronize replies, stop thread automation, classify the reply, and create
-    a handoff when a configured or mandatory safety signal matches.
+    a handoff when a configured signal matches.
 11. Let the assigned user acknowledge the case and explicitly resume, freeze,
     or complete the workflow.
 
@@ -66,8 +67,8 @@ reply classification. It does not replace either score.
   duplicates after retry or restart.
 - Ambiguous browser outcomes pause automation instead of retrying blindly.
 - An inbound reply halts queued thread actions before classification.
-- Human-owned, handed-off, frozen, completed, or suppressed threads cannot be
-  touched by automation.
+- Human-owned, handed-off, frozen, or completed threads cannot be touched by
+  automation. Durable suppression for mandatory opt-outs is not implemented yet.
 - Learning events pass through the PII Gate before entering the shared plane.
 
 ## Current implementation
@@ -75,19 +76,30 @@ reply classification. It does not replace either score.
 Implemented and covered by automated tests:
 
 - tenant-scoped authentication and forced-RLS isolation;
-- encrypted LinkedIn account, session, proxy, health, pause, and re-auth state;
+- encrypted LinkedIn account/session material synchronized to Playwright,
+  dedicated proxy egress verification, health, pause, and re-auth-required state;
 - versioned ICP configuration and explainable Fit/Warmth scoring;
 - discovery and provenance-backed prospect intelligence;
 - campaigns, durable prospect workflows, scheduling, quotas, and idempotent
   browser action attempts;
-- message review mode, inbox synchronization, configurable handoff signals,
-  atomic ownership transfer, and notifications;
+- first-message review mode, inbox synchronization, basic configurable handoff
+  signal creation/listing, atomic ownership transfer, and notifications;
 - Phoenix operator screens, Python scoring/PII sidecar, Playwright worker, and
   Docker deployment stack.
 
-The MVP is not complete until the full lifecycle passes in an integrated pilot
-with a real LinkedIn test account, a real dedicated proxy, restart/retry checks,
-and zero duplicate or post-handoff actions.
+Still required before the product can be described as MVP-complete:
+
+- bounded follow-up generation and dispatch stopped by inbound reply;
+- mandatory hard stops and durable suppression records;
+- complete handoff signal edit/version/assignment/delivery-policy controls;
+- failed-safe quota reservation reconciliation;
+- the full integrated pilot with a real LinkedIn test account, dedicated proxy,
+  restart/retry checks, and zero duplicate or post-handoff actions.
+
+Re-authentication is currently operator-assisted: capture a fresh Playwright
+`storageState` for the expected LinkedIn identity, paste it into the account's
+connection material, save, and run validation. Validation checks the current
+LinkedIn identity and dedicated proxy egress before reactivating the account.
 
 ## Outside the MVP
 

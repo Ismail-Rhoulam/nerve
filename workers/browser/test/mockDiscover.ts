@@ -220,12 +220,12 @@ class DiscoverMockContext implements BrowserContextLike {
     return new DiscoverMockPage(this.log, this.opts);
   }
   setDefaultTimeout(): void {}
-  async storageState(opts: { path: string; indexedDB?: boolean }): Promise<unknown> {
+  async storageState(opts?: { path?: string; indexedDB?: boolean }): Promise<unknown> {
     this.log.storageSaves.push({
-      path: opts.path,
-      ...(opts.indexedDB !== undefined ? { indexedDB: opts.indexedDB } : {}),
+      path: opts?.path ?? "",
+      ...(opts?.indexedDB !== undefined ? { indexedDB: opts.indexedDB } : {}),
     });
-    return null;
+    return { cookies: [], origins: [] };
   }
   async close(): Promise<void> {
     this.log.contextClosed = true;

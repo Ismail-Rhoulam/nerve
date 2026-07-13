@@ -20,23 +20,23 @@ defmodule Nerve.Workflows do
   import Ecto.Query
 
   alias Nerve.{
-    Repo,
-    Tenancy,
-    Prospects,
-    Scoring,
-    Outreach,
     BrowserOps,
-    Scheduler,
-    LinkedIn,
     Campaigns,
     Conversations,
-    LLM
+    LinkedIn,
+    LLM,
+    Outreach,
+    Prospects,
+    Repo,
+    Scheduler,
+    Scoring,
+    Tenancy
   }
 
-  alias Nerve.Tenancy.Tenant
-  alias Nerve.Prospects.{Prospect, Intelligence}
   alias Nerve.Campaigns.Campaign
-  alias Nerve.Workflows.{State, ProspectServer, ActionWorker}
+  alias Nerve.Prospects.{Intelligence, Prospect}
+  alias Nerve.Tenancy.Tenant
+  alias Nerve.Workflows.{ActionWorker, ProspectServer, State}
 
   @cadence_min_days 3
   @cadence_max_days 5
@@ -80,8 +80,8 @@ defmodule Nerve.Workflows do
   end
 
   def enqueue_next(tenant_id, prospect_id, delay_seconds) do
-    %{prospect_id: prospect_id, tenant_id: tenant_id}
-    |> ActionWorker.new(scheduled_at: DateTime.add(DateTime.utc_now(), delay_seconds, :second))
+    tenant_id
+    |> next_job_changeset(prospect_id, delay_seconds)
     |> Oban.insert()
   end
 
@@ -204,65 +204,77 @@ defmodule Nerve.Workflows do
     end
   end
 
-  def resume_after_approval(%Tenant{} = tenant, prospect_id, draft) do
+  def resume_after_approval(%Tenant{} = tenant, prospect_id, draft, opts \\ []) do
     if draft.status == "approved",
-      do: resume_approved_draft(tenant, prospect_id, draft.id),
+      do: resume_approved_draft(tenant, prospect_id, draft.id, opts),
       else: :ignore
   end
 
-  defp resume_approved_draft(tenant, prospect_id, draft_id) do
-    Tenancy.with_tenant(tenant, fn ->
-      case mark_approval_resumed(prospect_id, draft_id) do
-        :resumed -> enqueue_approved_draft_resume(tenant.id, prospect_id)
-        :already_resumed -> :ok
-        :not_current -> :ignore
+  defp resume_approved_draft(tenant, prospect_id, draft_id, opts) do
+    insert_job = Keyword.get(opts, :insert_job, &Oban.insert/1)
+
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+
+      state =
+        Repo.one(from(s in State, where: s.prospect_id == ^prospect_id, lock: "FOR UPDATE"))
+
+      case approval_resume_state(state, draft_id) do
+        :not_current ->
+          :ignore
+
+        transition when transition in [:resume, :reconcile] ->
+          apply_approval_transition(state, transition, tenant, prospect_id, insert_job)
       end
     end)
+    |> case do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
+    end
   end
 
-  defp mark_approval_resumed(prospect_id, draft_id) do
-    now = DateTime.utc_now()
+  defp approval_resume_state(state, draft_id) do
+    case state do
+      %State{
+        paused: true,
+        paused_reason: "awaiting_message_approval",
+        pending_draft_id: ^draft_id
+      } ->
+        :resume
 
-    {updated, _} =
-      Repo.update_all(
-        from(s in State,
-          where:
-            s.prospect_id == ^prospect_id and s.paused == true and
-              s.paused_reason == "awaiting_message_approval" and
-              s.pending_draft_id == ^draft_id
-        ),
-        set: [
-          paused: false,
-          paused_reason: nil,
-          stage: "outreach_send",
-          next_action_at: now,
-          updated_at: now
-        ],
-        inc: [lock_version: 1]
-      )
-
-    if updated == 1, do: :resumed, else: approval_resume_state(prospect_id, draft_id)
-  end
-
-  defp approval_resume_state(prospect_id, draft_id) do
-    case Repo.get(State, prospect_id) do
       %State{
         paused: false,
         paused_reason: nil,
         pending_draft_id: ^draft_id,
         stage: "outreach_send"
       } ->
-        :already_resumed
+        :reconcile
 
       _ ->
         :not_current
     end
   end
 
-  defp enqueue_approved_draft_resume(tenant_id, prospect_id) do
-    case replace_next(tenant_id, prospect_id, 0) do
-      {:ok, _job} -> :ok
-      {:error, reason} -> {:error, reason}
+  defp maybe_mark_approval_resumed(state, :resume) do
+    state
+    |> State.changeset(%{
+      paused: false,
+      paused_reason: nil,
+      stage: "outreach_send",
+      next_action_at: DateTime.utc_now()
+    })
+    |> Repo.update()
+  end
+
+  defp maybe_mark_approval_resumed(state, :reconcile), do: {:ok, state}
+
+  defp apply_approval_transition(state, transition, tenant, prospect_id, insert_job) do
+    with {:ok, _deleted_count} <- delete_pending_jobs(prospect_id),
+         {:ok, _job} <- insert_job.(next_job_changeset(tenant.id, prospect_id, 0)),
+         {:ok, _state} <- maybe_mark_approval_resumed(state, transition) do
+      :ok
+    else
+      {:error, reason} -> Repo.rollback({:approval_resume_failed, reason})
     end
   end
 
@@ -289,6 +301,11 @@ defmodule Nerve.Workflows do
         {:cancel, "LinkedIn session requires reauthentication"}
 
       {:error, :account_unavailable} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
+
+        {:cancel, "LinkedIn account unavailable"}
+
+      {:error, :linkedin_account_unavailable} ->
         update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
 
         {:cancel, "LinkedIn account unavailable"}
@@ -365,6 +382,27 @@ defmodule Nerve.Workflows do
         update_state(tenant, state, %{paused: true, paused_reason: "action_outcome_unknown"})
         {:cancel, "message outcome requires reconciliation"}
 
+      {:error, {:reauth_required, _}} ->
+        update_state(tenant, state, %{paused: true, paused_reason: "session_reauth_required"})
+        {:cancel, "LinkedIn session requires reauthentication"}
+
+      {:error, reason} when reason in [:account_unavailable, :linkedin_account_unavailable] ->
+        update_state(tenant, state, %{paused: true, paused_reason: "linkedin_account_unavailable"})
+
+        {:cancel, "LinkedIn account unavailable"}
+
+      {:error, cap} when cap in [:daily_cap, :weekly_cap] ->
+        schedule_state(tenant, state, seconds_to_tomorrow())
+        {:cancel, Atom.to_string(cap)}
+
+      {:error, {:failed_safe, _reason}} ->
+        update_state(tenant, state, %{
+          action_generation: state.action_generation + 1,
+          attempts: state.attempts + 1
+        })
+
+        {:error, :safe_dispatch_failure}
+
       {:error, reason} ->
         {:error, reason}
     end
@@ -397,9 +435,8 @@ defmodule Nerve.Workflows do
        do: {:ok, %{profile_url: prospect.linkedin_url}, nil}
 
   defp dispatch_params(tenant, _campaign, prospect, _state, :like) do
-    with %Intelligence{} = fact <- latest_post(tenant, prospect) do
-      {:ok, %{post_url: fact.source_url}, fact.id}
-    else
+    case latest_post(tenant, prospect) do
+      %Intelligence{} = fact -> {:ok, %{post_url: fact.source_url}, fact.id}
       nil -> {:error, :no_relevant_post}
     end
   end
@@ -520,8 +557,9 @@ defmodule Nerve.Workflows do
   end
 
   defp replace_next(tenant_id, prospect_id, delay_seconds) do
-    delete_pending_jobs(prospect_id)
-    enqueue_next(tenant_id, prospect_id, delay_seconds)
+    with {:ok, _deleted_count} <- delete_pending_jobs(prospect_id) do
+      enqueue_next(tenant_id, prospect_id, delay_seconds)
+    end
   end
 
   defp delete_pending_jobs(prospect_id) do
@@ -533,7 +571,19 @@ defmodule Nerve.Workflows do
       )
 
     Oban.delete_all_jobs(query)
-    :ok
+  end
+
+  defp next_job_changeset(tenant_id, prospect_id, delay_seconds) do
+    %{prospect_id: prospect_id, tenant_id: tenant_id}
+    |> ActionWorker.new(
+      scheduled_at: DateTime.add(DateTime.utc_now(), delay_seconds, :second),
+      unique: [
+        period: :infinity,
+        fields: [:worker, :args],
+        keys: [:prospect_id],
+        states: [:available, :scheduled, :executing, :retryable, :suspended]
+      ]
+    )
   end
 
   defp schedule_state(tenant, state, seconds) do

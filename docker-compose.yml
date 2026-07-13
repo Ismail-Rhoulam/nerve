@@ -73,6 +73,7 @@ services:
       WORKER_TRUST_NETWORK: "1"
       WORKER_SLOTS: ${WORKER_SLOTS:-4}
       SESSIONS_DIR: /var/lib/nerve/sessions
+      EGRESS_CHECK_URL: ${EGRESS_CHECK_URL:-https://ipapi.co/json/}
     volumes:
       - sessions:/var/lib/nerve/sessions
     networks: [internal]

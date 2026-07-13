@@ -13,6 +13,8 @@ import type {
   PageLike,
   PlaywrightProxy,
 } from "../src/session.js";
+import type { StorageState } from "../src/types.js";
+import { readFile } from "node:fs/promises";
 
 export interface MockLog {
   clicks: number;
@@ -23,6 +25,7 @@ export interface MockLog {
   browserClosed: boolean;
   launchedWith?: { storageStatePath: string; proxy: PlaywrightProxy; locale: string; timezoneId: string };
   newContextWith?: { storageState?: string; proxy?: PlaywrightProxy };
+  loadedStorageState?: StorageState;
 }
 
 export interface MockOptions {
@@ -34,6 +37,11 @@ export interface MockOptions {
   controlsVisible?: boolean;
   /** Simulate the browser losing confirmation after the Nth click was applied. */
   failAfterClickNumber?: number;
+  refreshedState?: StorageState;
+  identityUrl?: string;
+  egressIp?: string;
+  egressTimezone?: string;
+  egressCountry?: string;
 }
 
 class MockLocator implements LocatorLike {
@@ -41,6 +49,7 @@ class MockLocator implements LocatorLike {
     private readonly log: MockLog,
     private readonly visible: boolean,
     private readonly failAfterClickNumber: number,
+    private readonly text: string | null = null,
   ) {}
   first(): LocatorLike {
     return this;
@@ -71,7 +80,7 @@ class MockLocator implements LocatorLike {
     return this;
   }
   async textContent(): Promise<string | null> {
-    return null;
+    return this.text;
   }
   async getAttribute(_name: string): Promise<string | null> {
     return null;
@@ -89,7 +98,9 @@ class MockPage implements PageLike {
   async goto(url: string): Promise<unknown> {
     this.log.navigations.push(url);
     // The health probe navigates to /feed/; emulate the configured redirect.
-    this.currentUrl = url.includes("/feed/") ? this.opts.healthUrl : url;
+    if (url.includes("/feed/")) this.currentUrl = this.opts.healthUrl;
+    else if (url.includes("/in/me/")) this.currentUrl = this.opts.identityUrl;
+    else this.currentUrl = url;
     return null;
   }
   url(): string {
@@ -102,8 +113,20 @@ class MockPage implements PageLike {
     return new MockLocator(this.log, this.opts.controlsVisible, this.opts.failAfterClickNumber);
   }
   locator(_selector: string): LocatorLike {
+    const egressBody = this.currentUrl.includes("ipapi.co")
+      ? JSON.stringify({
+          ip: this.opts.egressIp,
+          timezone: this.opts.egressTimezone,
+          country_code: this.opts.egressCountry,
+        })
+      : null;
     // The authed probe visibility is driven separately from action controls.
-    return new MockLocator(this.log, this.opts.authedVisible, this.opts.failAfterClickNumber);
+    return new MockLocator(
+      this.log,
+      this.opts.authedVisible,
+      this.opts.failAfterClickNumber,
+      egressBody,
+    );
   }
 }
 
@@ -118,9 +141,12 @@ class MockContext implements BrowserContextLike {
   setDefaultTimeout(): void {
     /* no-op */
   }
-  async storageState(opts: { path: string; indexedDB?: boolean }): Promise<unknown> {
-    this.log.storageSaves.push({ path: opts.path, ...(opts.indexedDB !== undefined ? { indexedDB: opts.indexedDB } : {}) });
-    return null;
+  async storageState(opts?: { path?: string; indexedDB?: boolean }): Promise<unknown> {
+    this.log.storageSaves.push({
+      path: opts?.path ?? "",
+      ...(opts?.indexedDB !== undefined ? { indexedDB: opts.indexedDB } : {}),
+    });
+    return this.opts.refreshedState;
   }
   async close(): Promise<void> {
     this.log.contextClosed = true;
@@ -137,6 +163,9 @@ class MockBrowser implements BrowserLike {
       ...(opts.storageState !== undefined ? { storageState: opts.storageState } : {}),
       ...(opts.proxy !== undefined ? { proxy: opts.proxy } : {}),
     };
+    if (opts.storageState) {
+      this.log.loadedStorageState = JSON.parse(await readFile(opts.storageState, "utf8"));
+    }
     return new MockContext(this.log, this.opts);
   }
   async close(): Promise<void> {
@@ -150,6 +179,11 @@ export function makeMockLauncher(options: MockOptions = {}): { launcher: Browser
     authedVisible: options.authedVisible ?? true,
     controlsVisible: options.controlsVisible ?? true,
     failAfterClickNumber: options.failAfterClickNumber ?? -1,
+    refreshedState: options.refreshedState ?? { cookies: [], origins: [] },
+    identityUrl: options.identityUrl ?? "https://www.linkedin.com/in/test-account/",
+    egressIp: options.egressIp ?? "203.0.113.10",
+    egressTimezone: options.egressTimezone ?? "UTC",
+    egressCountry: options.egressCountry ?? "US",
   };
   const log: MockLog = {
     clicks: 0,

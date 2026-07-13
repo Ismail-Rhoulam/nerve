@@ -31,6 +31,13 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
     assert account.profile_url == "https://www.linkedin.com/in/founder"
   end
 
+  test "rejects operators from sensitive LinkedIn connection controls", ctx do
+    operator = user_fixture(ctx.tenant, %{role: "operator"})
+    conn = log_in_user(build_conn(), ctx.tenant, operator)
+
+    assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/linkedin")
+  end
+
   test "saves connection material without rendering secrets", ctx do
     account = linkedin_account_fixture(ctx.tenant, %{status: "paused", health_status: "unknown"})
     {:ok, view, _html} = live(ctx.conn, ~p"/linkedin-accounts")
@@ -40,7 +47,7 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
         "_id" => account.id,
         "connection" => %{
           "proxy_url" => "http://operator:secret@proxy.example:8000",
-          "session_state" => ~s({"cookies":[]}),
+          "session_state" => ~s({"cookies":[],"origins":[]}),
           "timezone" => "Africa/Casablanca"
         }
       })
@@ -48,29 +55,65 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
     assert html =~ "Connection material saved"
     assert html =~ "http://***:***@proxy.example:8000"
     refute html =~ "operator:secret"
-    refute html =~ ~s({"cookies":[]})
+    refute html =~ ~s({"cookies":[],"origins":[]})
 
     updated = LinkedIn.get_account!(ctx.tenant, account.id)
     assert updated.proxy_url == "http://operator:secret@proxy.example:8000"
-    assert updated.session_state == ~s({"cookies":[]})
+    assert updated.session_state == ~s({"cookies":[],"origins":[]})
     assert updated.status == "paused"
     assert updated.pause_reason == "connection_material_changed"
   end
 
   test "validates a connected account before automation can activate", ctx do
+    account = linkedin_account_fixture(ctx.tenant, %{status: "paused", health_status: "unknown"})
+
     Req.Test.stub(Nerve.LinkedIn.SessionClient, fn conn ->
-      Req.Test.json(conn, %{"outcome" => "succeeded"})
+      Req.Test.json(conn, %{
+        "ok" => true,
+        "session_health" => "ok",
+        "authenticated_profile_url" => account.profile_url,
+        "profile_identifier" => profile_identifier(account.profile_url),
+        "egress_ip" => "203.0.113.10",
+        "egress_timezone" => account.timezone,
+        "egress_country" => "MA",
+        "proxy_fingerprint" => String.duplicate("a", 64),
+        "storage_state" => %{"cookies" => [], "origins" => []}
+      })
     end)
 
-    account = linkedin_account_fixture(ctx.tenant, %{status: "paused", health_status: "unknown"})
     {:ok, view, _html} = live(ctx.conn, ~p"/linkedin")
 
     html = render_click(view, "validate", %{"id" => account.id})
 
-    assert html =~ "dry-run health check are valid"
+    assert html =~ "Authenticated LinkedIn identity and dedicated proxy egress are verified"
     updated = LinkedIn.get_account!(ctx.tenant, account.id)
     assert updated.status == "active"
     assert updated.health_status == "healthy"
+  end
+
+  test "every material connection edit pauses an active account", ctx do
+    fields = [
+      {"profile_url", "https://www.linkedin.com/in/changed-profile/"},
+      {"proxy_url", "http://changed.proxy.invalid:9000"},
+      {"session_state", ~s({"cookies":[{"name":"li_at"}],"origins":[]})},
+      {"locale", "fr-FR"},
+      {"timezone", "Europe/Paris"}
+    ]
+
+    Enum.each(fields, fn {field, value} ->
+      account = linkedin_account_fixture(ctx.tenant)
+      {:ok, view, _html} = live(ctx.conn, ~p"/linkedin")
+
+      render_submit(view, "save_connection", %{
+        "_id" => account.id,
+        "connection" => %{field => value}
+      })
+
+      updated = LinkedIn.get_account!(ctx.tenant, account.id)
+      assert updated.status == "paused", "#{field} did not pause the account"
+      assert updated.health_status == "unknown"
+      assert updated.pause_reason == "connection_material_changed"
+    end)
   end
 
   test "validation fails closed when session or proxy material is missing", ctx do
@@ -97,8 +140,8 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
 
     html = render_click(view, "require_reauth", %{"id" => account.id})
 
-    assert html =~ "LinkedIn account marked for re-auth."
-    assert html =~ "Re-auth"
+    assert html =~ "Re-auth required. Paste a fresh Playwright storageState below"
+    assert html =~ "Require re-auth"
 
     updated = LinkedIn.get_account!(ctx.tenant, account.id)
     assert updated.status == "paused"
@@ -115,5 +158,9 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
     assert html =~ "LinkedIn account paused."
     assert html =~ "30"
     assert LinkedIn.get_account!(ctx.tenant, account.id).status == "paused"
+  end
+
+  defp profile_identifier(url) do
+    url |> URI.parse() |> Map.fetch!(:path) |> String.split("/", trim: true) |> List.last()
   end
 end

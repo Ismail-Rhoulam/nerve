@@ -27,7 +27,8 @@ defmodule Nerve.WorkflowsTest do
     Req.Test.stub(Nerve.BrowserOps, fn conn ->
       Req.Test.json(conn, %{
         "outcome" => "succeeded",
-        "external_evidence" => %{"verified" => true}
+        "external_evidence" => %{"verified" => true},
+        "storage_state" => %{"cookies" => [], "origins" => []}
       })
     end)
   end
@@ -46,6 +47,37 @@ defmodule Nerve.WorkflowsTest do
     prospect = Prospects.get!(tenant, prospect_id)
     :ok = Workflows.run_step(tenant, prospect, state)
     Workflows.get_state(tenant, prospect_id).stage
+  end
+
+  defp reach_approved_message(tenant, user, campaign, prospect) do
+    {:ok, prospect} =
+      Prospects.apply_scores(tenant, prospect, %{
+        fit_score: 80,
+        fit_band: "priority",
+        warmth_score: 55
+      })
+
+    {:ok, _} = Prospects.update_lifecycle(tenant, prospect, %{connected: true})
+    {:ok, _} = Workflows.start_campaign_prospect(tenant, campaign, prospect)
+    Enum.each(1..4, fn _ -> step(tenant, prospect.id) end)
+
+    :ok =
+      Workflows.run_step(
+        tenant,
+        Prospects.get!(tenant, prospect.id),
+        Workflows.get_state(tenant, prospect.id)
+      )
+
+    state = Workflows.get_state(tenant, prospect.id)
+    draft = Outreach.get_draft!(tenant, state.pending_draft_id)
+
+    case Registry.lookup(Nerve.Workflows.Registry, prospect.id) do
+      [{pid, _}] -> GenServer.stop(pid, :normal)
+      [] -> :ok
+    end
+
+    {:ok, approved} = Outreach.approve_draft(tenant, draft.id, %{"body" => draft.body}, user.id)
+    {prospect, approved}
   end
 
   test "advances strictly follow → like → comment → connect → wait_warmth", %{
@@ -131,6 +163,172 @@ defmodule Nerve.WorkflowsTest do
     assert halted.paused_reason == "inbound_reply"
     assert halted.stage == "wait_warmth"
     assert all_enqueued(worker: ActionWorker) == []
+  end
+
+  test "approval resume rolls back state and job deletion when insertion fails", %{
+    tenant: tenant,
+    user: user,
+    campaign: campaign,
+    prospect: prospect
+  } do
+    {_prospect, approved} = reach_approved_message(tenant, user, campaign, prospect)
+    [existing_job] = all_enqueued(worker: ActionWorker)
+
+    assert {:error, {:approval_resume_failed, :forced_insert_failure}} =
+             Workflows.resume_after_approval(tenant, prospect.id, approved,
+               insert_job: fn _changeset -> {:error, :forced_insert_failure} end
+             )
+
+    state = Workflows.get_state(tenant, prospect.id)
+    assert state.paused
+    assert state.paused_reason == "awaiting_message_approval"
+    assert [%{id: job_id}] = all_enqueued(worker: ActionWorker)
+    assert job_id == existing_job.id
+  end
+
+  test "already resumed approval repairs missing jobs and removes duplicates", %{
+    tenant: tenant,
+    user: user,
+    campaign: campaign,
+    prospect: prospect
+  } do
+    {_prospect, approved} = reach_approved_message(tenant, user, campaign, prospect)
+    :ok = Workflows.resume_after_approval(tenant, prospect.id, approved)
+
+    {:ok, _} =
+      Oban.delete_all_jobs(
+        Oban.Job.query(worker: ActionWorker, args: %{prospect_id: prospect.id})
+      )
+
+    assert all_enqueued(worker: ActionWorker) == []
+    assert :ok = Workflows.resume_after_approval(tenant, prospect.id, approved)
+    assert [_job] = all_enqueued(worker: ActionWorker)
+
+    {:ok, _} =
+      %{tenant_id: tenant.id, prospect_id: prospect.id}
+      |> ActionWorker.new(unique: false, scheduled_at: DateTime.utc_now())
+      |> Oban.insert()
+
+    assert length(all_enqueued(worker: ActionWorker)) == 2
+    assert :ok = Workflows.resume_after_approval(tenant, prospect.id, approved)
+    assert [_job] = all_enqueued(worker: ActionWorker)
+  end
+
+  test "concurrent duplicate approvals leave exactly one next-action job", %{
+    tenant: tenant,
+    user: user,
+    campaign: campaign,
+    prospect: prospect
+  } do
+    {_prospect, approved} = reach_approved_message(tenant, user, campaign, prospect)
+
+    results =
+      1..2
+      |> Task.async_stream(
+        fn _ -> Workflows.resume_after_approval(tenant, prospect.id, approved) end,
+        ordered: false,
+        timeout: 10_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    assert results == [:ok, :ok]
+    assert [_job] = all_enqueued(worker: ActionWorker)
+  end
+
+  test "message reauth pauses the workflow", ctx do
+    {_prospect, approved} =
+      reach_approved_message(ctx.tenant, ctx.user, ctx.campaign, ctx.prospect)
+
+    :ok = Workflows.resume_after_approval(ctx.tenant, ctx.prospect.id, approved)
+
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      Req.Test.json(conn, %{
+        "outcome" => "failed_safe",
+        "session_health" => "expired",
+        "reauth_required" => true,
+        "external_evidence" => %{}
+      })
+    end)
+
+    assert {:cancel, "LinkedIn session requires reauthentication"} =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, ctx.prospect.id),
+               Workflows.get_state(ctx.tenant, ctx.prospect.id)
+             )
+
+    state = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+    assert state.paused
+    assert state.paused_reason == "session_reauth_required"
+  end
+
+  test "message failed-safe advances generation so a retry uses a new attempt", ctx do
+    {_prospect, approved} =
+      reach_approved_message(ctx.tenant, ctx.user, ctx.campaign, ctx.prospect)
+
+    :ok = Workflows.resume_after_approval(ctx.tenant, ctx.prospect.id, approved)
+    {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      call = Agent.get_and_update(calls, &{&1, &1 + 1})
+
+      if call == 0 do
+        Req.Test.json(conn, %{
+          "outcome" => "failed_safe",
+          "session_health" => "ok",
+          "error" => "browser_start_failed",
+          "external_evidence" => %{}
+        })
+      else
+        Req.Test.json(conn, %{
+          "outcome" => "succeeded",
+          "external_evidence" => %{},
+          "storage_state" => %{"cookies" => [], "origins" => []}
+        })
+      end
+    end)
+
+    before = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+
+    assert {:error, :safe_dispatch_failure} =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, ctx.prospect.id),
+               before
+             )
+
+    retry_state = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+    assert retry_state.action_generation == before.action_generation + 1
+    assert retry_state.attempts == before.attempts + 1
+
+    assert :ok =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, ctx.prospect.id),
+               retry_state
+             )
+
+    assert Workflows.get_state(ctx.tenant, ctx.prospect.id).stage == "done"
+  end
+
+  test "message dispatch pauses when its LinkedIn account is unavailable", ctx do
+    {_prospect, approved} =
+      reach_approved_message(ctx.tenant, ctx.user, ctx.campaign, ctx.prospect)
+
+    :ok = Workflows.resume_after_approval(ctx.tenant, ctx.prospect.id, approved)
+    account = LinkedIn.get_account!(ctx.tenant, ctx.campaign.linkedin_account_id)
+    {:ok, _} = LinkedIn.pause_account(ctx.tenant, account, "test_pause")
+
+    assert {:cancel, "LinkedIn account unavailable"} =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, ctx.prospect.id),
+               Workflows.get_state(ctx.tenant, ctx.prospect.id)
+             )
+
+    state = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+    assert state.paused
+    assert state.paused_reason == "linkedin_account_unavailable"
   end
 
   test "an inbound reply halts pending automation and cancels the scheduled action", %{

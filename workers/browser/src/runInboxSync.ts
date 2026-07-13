@@ -1,6 +1,7 @@
 import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
+  installSessionState,
   saveSession,
   sessionPathFor,
   type BrowserLauncher,
@@ -24,15 +25,16 @@ export async function runInboxSync(req: InboxSyncRequest, deps: RunInboxSyncDeps
   let context: BrowserContextLike | undefined;
 
   try {
+    await installSessionState(storageStatePath, req.storage_state);
     browser = await deps.launcher.launch({
       channel: "chrome",
       headless: true,
       storageStatePath,
       proxy,
-      locale: "en-US",
-      timezoneId: "UTC",
+      locale: req.locale,
+      timezoneId: req.timezone_id,
     });
-    context = await browser.newContext({ storageState: storageStatePath, proxy, locale: "en-US", timezoneId: "UTC" });
+    context = await browser.newContext({ storageState: storageStatePath, proxy, locale: req.locale, timezoneId: req.timezone_id });
     context.setDefaultTimeout(TIMEOUTS.action);
     const page = await context.newPage();
     const health = await checkSessionHealth(page);
@@ -58,8 +60,8 @@ export async function runInboxSync(req: InboxSyncRequest, deps: RunInboxSyncDeps
       messages.push({ external_ref: externalRef, participant_profile_url: new URL(profileUrl, "https://www.linkedin.com").toString(), body, occurred_at: occurredAt });
     }
 
-    await saveSession(context, storageStatePath);
-    return { ok: true, session_health: "ok", messages };
+    const storageState = await saveSession(context, storageStatePath);
+    return { ok: true, session_health: "ok", messages, storage_state: storageState };
   } finally {
     if (context) await context.close().catch(() => undefined);
     if (browser) await browser.close().catch(() => undefined);

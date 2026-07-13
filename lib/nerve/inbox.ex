@@ -17,26 +17,42 @@ defmodule Nerve.Inbox do
     exports: [SyncWorker]
 
   alias Nerve.{
-    Tenancy,
-    LinkedIn,
     Campaigns,
-    Prospects,
     Conversations,
-    Handoffs,
     Events,
+    Handoffs,
+    LinkedIn,
+    Prospects,
     Scoring,
+    Tenancy,
     Workflows
   }
 
   alias Nerve.BrowserOps.Client
-  alias Nerve.Tenancy.Tenant
   alias Nerve.LinkedIn.LinkedInAccount
+  alias Nerve.Tenancy.Tenant
 
   def sync_account(%Tenant{} = tenant, %LinkedInAccount{} = account) do
-    case Client.sync_inbox(account.id, account.proxy_url) do
-      {:ok, %{"ok" => true, "messages" => messages}} ->
-        results = Enum.map(messages, &route_message(tenant, account, &1))
-        {:ok, results}
+    case Jason.decode(account.session_state) do
+      {:ok, storage_state} ->
+        request_sync(tenant, account, storage_state)
+
+      _ ->
+        LinkedIn.require_reauth(tenant, account, "invalid_session_state")
+        {:error, {:reauth_required, "invalid_session_state"}}
+    end
+  end
+
+  defp request_sync(tenant, account, storage_state) do
+    case Client.sync_inbox(
+           account.id,
+           account.proxy_url,
+           storage_state,
+           account.locale,
+           account.timezone
+         ) do
+      {:ok, %{"ok" => true, "messages" => messages, "storage_state" => refreshed}} ->
+        persist_sync(tenant, account, messages, refreshed)
 
       {:ok, %{"reauth_required" => true, "session_health" => health}} ->
         LinkedIn.pause_account(tenant, account, "session_#{health}")
@@ -44,6 +60,18 @@ defmodule Nerve.Inbox do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp persist_sync(tenant, account, messages, refreshed) do
+    case LinkedIn.persist_refreshed_session(tenant, account, refreshed) do
+      {:ok, updated_account} ->
+        results = Enum.map(messages, &route_message(tenant, updated_account, &1))
+        {:ok, results}
+
+      {:error, reason} ->
+        LinkedIn.pause_account(tenant, account, "session_persistence_failed")
+        {:error, {:session_persistence_failed, reason}}
     end
   end
 
@@ -93,15 +121,19 @@ defmodule Nerve.Inbox do
         {:ignored, :duplicate}
 
       {:error, %Ecto.Changeset{} = changeset} ->
-        if Enum.any?(changeset.errors, fn {_field, {_message, opts}} ->
-             opts[:constraint] == :unique
-           end),
-           do: {:ignored, :duplicate},
-           else: {:error, changeset}
+        classify_message_error(changeset)
 
       error ->
         error
     end
+  end
+
+  defp classify_message_error(changeset) do
+    if Enum.any?(changeset.errors, fn {_field, {_message, opts}} ->
+         opts[:constraint] == :unique
+       end),
+       do: {:ignored, :duplicate},
+       else: {:error, changeset}
   end
 
   defp record_inbound(tenant, conversation, message) do

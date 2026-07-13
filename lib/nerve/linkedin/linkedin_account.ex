@@ -15,6 +15,7 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
     field :session_state, Nerve.EncryptedBinary, redact: true
     field :proxy_url, Nerve.EncryptedBinary, redact: true
     field :timezone, :string, default: "Etc/UTC"
+    field :locale, :string, default: "en-US"
     field :status, :string, default: "paused"
     field :health_status, :string, default: "unknown"
     field :warmup_started_on, :date
@@ -34,6 +35,7 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
       :session_state,
       :proxy_url,
       :timezone,
+      :locale,
       :status,
       :health_status,
       :warmup_started_on,
@@ -41,10 +43,18 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
       :paused_at,
       :last_health_checked_at
     ])
-    |> validate_required([:tenant_id, :name, :timezone])
+    |> validate_required([:tenant_id, :name, :timezone, :locale])
+    |> validate_length(:name, max: 200)
+    |> validate_length(:profile_url, max: 500)
+    |> validate_length(:proxy_url, max: 2048)
+    |> validate_length(:session_state, max: 500_000)
+    |> validate_length(:locale, min: 2, max: 35)
     |> validate_inclusion(:status, @statuses)
     |> validate_inclusion(:health_status, @health_statuses)
     |> validate_timezone()
+    |> validate_profile_url()
+    |> validate_proxy_url()
+    |> validate_session_state()
     |> validate_active_readiness()
   end
 
@@ -62,6 +72,7 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
       changeset
       |> require_present(:session_state, "is required before activation")
       |> require_present(:proxy_url, "is required before activation")
+      |> require_present(:profile_url, "is required before activation")
       |> require_healthy()
     else
       changeset
@@ -78,5 +89,51 @@ defmodule Nerve.LinkedIn.LinkedInAccount do
     if get_field(changeset, :health_status) == "healthy",
       do: changeset,
       else: add_error(changeset, :health_status, "must be healthy before activation")
+  end
+
+  defp validate_profile_url(changeset) do
+    validate_change(changeset, :profile_url, fn :profile_url, value ->
+      case URI.parse(value) do
+        %URI{scheme: "https", host: host, path: path}
+        when host in ["linkedin.com", "www.linkedin.com"] ->
+          validate_profile_path(path)
+
+        _ ->
+          [profile_url: "must be a canonical HTTPS LinkedIn profile URL"]
+      end
+    end)
+  end
+
+  defp validate_profile_path(path) do
+    if Regex.match?(~r{^/in/[^/?#]+/?$}, path || ""),
+      do: [],
+      else: [profile_url: "must be a canonical LinkedIn profile URL"]
+  end
+
+  defp validate_proxy_url(changeset) do
+    validate_change(changeset, :proxy_url, fn :proxy_url, value ->
+      case URI.parse(value) do
+        %URI{scheme: scheme, host: host, port: port}
+        when scheme in ["http", "https", "socks5"] and is_binary(host) and host != "" and
+               (is_nil(port) or (port > 0 and port < 65_536)) ->
+          []
+
+        _ ->
+          [proxy_url: "must contain a supported scheme, host, and valid port"]
+      end
+    end)
+  end
+
+  defp validate_session_state(changeset) do
+    validate_change(changeset, :session_state, fn :session_state, value ->
+      with {:ok, %{"cookies" => cookies, "origins" => origins}} <- Jason.decode(value),
+           true <- is_list(cookies) and is_list(origins),
+           true <- length(cookies) <= 5_000 and length(origins) <= 1_000,
+           true <- Enum.all?(cookies, &is_map/1) and Enum.all?(origins, &is_map/1) do
+        []
+      else
+        _ -> [session_state: "must be a valid Playwright storageState JSON object"]
+      end
+    end)
   end
 end

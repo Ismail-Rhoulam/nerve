@@ -9,8 +9,10 @@ import { describe, it, expect } from "vitest";
 import { runAction } from "../src/runAction.js";
 import { ExecuteRequestSchema } from "../src/types.js";
 import { makeMockLauncher } from "./mockPlaywright.js";
+import path from "node:path";
 
-const sessionPath = (userId: string) => `/tmp/test-sessions/${userId}.json`;
+const sessionPath = (userId: string) =>
+  path.resolve(process.cwd(), "../../.tmp/browser", `action-${process.pid}`, `${userId}.json`);
 
 function req(overrides: Record<string, unknown> = {}) {
   return ExecuteRequestSchema.parse({
@@ -20,6 +22,7 @@ function req(overrides: Record<string, unknown> = {}) {
     action_attempt_id: "attempt-1",
     idempotency_key: "linkedin-account-1:attempt-1",
     proxy_url: "http://puser:ppass@gw.example.com:8000",
+    storage_state: { cookies: [], origins: [] },
     params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
     dry_run: false,
     ...overrides,
@@ -93,7 +96,7 @@ describe("runAction — happy path", () => {
     expect(log.clicks).toBe(1); // the single mutating click
     expect(log.storageSaves).toHaveLength(1);
     expect(log.storageSaves[0]?.indexedDB).toBe(true); // indexedDB opt-in on save
-    expect(log.storageSaves[0]?.path).toBe(sessionPath("linkedin-account-1"));
+    expect(log.loadedStorageState).toEqual({ cookies: [], origins: [] });
     expect(log.contextClosed && log.browserClosed).toBe(true);
   });
 
@@ -182,6 +185,23 @@ describe("runAction — happy path", () => {
     expect(log.launchedWith?.proxy.username).toBe("puser");
     expect(log.newContextWith?.proxy?.server).toBe("http://gw.example.com:8000");
     expect(log.newContextWith?.storageState).toBe(sessionPath("linkedin-account-1"));
+  });
+
+  it("loads the exact submitted state and returns the refreshed state", async () => {
+    const submitted = {
+      cookies: [{ name: "li_at", value: "submitted", domain: ".linkedin.com" }],
+      origins: [],
+    };
+    const refreshed = {
+      cookies: [{ name: "li_at", value: "rotated", domain: ".linkedin.com" }],
+      origins: [],
+    };
+    const { launcher, log } = makeMockLauncher({ refreshedState: refreshed });
+
+    const result = await runAction(req({ storage_state: submitted }), { launcher, sessionPath });
+
+    expect(log.loadedStorageState).toEqual(submitted);
+    expect(result).toMatchObject({ ok: true, storage_state: refreshed });
   });
 });
 

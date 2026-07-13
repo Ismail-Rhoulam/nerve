@@ -1,7 +1,7 @@
 defmodule Nerve.Fixtures do
   @moduledoc "Test fixtures for tenants, operators, prospects, accounts, and campaigns."
 
-  alias Nerve.{Accounts, Campaigns, LinkedIn, Tenancy, Prospects, Targeting}
+  alias Nerve.{Accounts, Campaigns, LinkedIn, Prospects, Targeting, Tenancy}
 
   def unique_slug, do: "ws-#{System.unique_integer([:positive])}"
 
@@ -34,7 +34,7 @@ defmodule Nerve.Fixtures do
         Enum.into(attrs, %{
           name: "Test account #{System.unique_integer([:positive])}",
           profile_url: "https://www.linkedin.com/in/test-#{System.unique_integer([:positive])}/",
-          session_state: ~s({"cookies":[]}),
+          session_state: ~s({"cookies":[],"origins":[]}),
           proxy_url: "http://test-proxy.invalid:8000",
           timezone: tenant.timezone,
           status: "active",
@@ -43,6 +43,7 @@ defmodule Nerve.Fixtures do
         })
       )
 
+    {:ok, account} = LinkedIn.update_connection(tenant, account, %{proxy_url: account.proxy_url})
     account
   end
 

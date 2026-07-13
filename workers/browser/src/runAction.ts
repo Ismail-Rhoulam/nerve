@@ -18,6 +18,7 @@ import { OutcomeUnknownError } from "./actions/common.js";
 import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
+  installSessionState,
   saveSession,
   sessionPathFor,
   type BrowserLauncher,
@@ -57,6 +58,7 @@ export async function runAction(
   let context: BrowserContextLike | undefined;
   let completedEvidence: ExternalEvidence | undefined;
   try {
+    await installSessionState(storageStatePath, req.storage_state);
     browser = await deps.launcher.launch({
       channel: "chrome",
       headless: true,
@@ -101,7 +103,7 @@ export async function runAction(
     completedEvidence = outcome.externalEvidence;
 
     // Persist the REFRESHED session so rotated cookies carry to the next action.
-    await saveSession(context, storageStatePath);
+    const storageState = await saveSession(context, storageStatePath);
 
     return {
       ok: true,
@@ -110,6 +112,7 @@ export async function runAction(
       result: outcome.result,
       external_evidence: outcome.externalEvidence,
       events: outcome.events,
+      storage_state: storageState,
     };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
