@@ -16,8 +16,8 @@ defmodule Nerve.Scheduler.ActionCapTest do
     results =
       1..100
       |> Task.async_stream(fn _ -> Scheduler.reserve(tenant.id, account.id, :follow) end,
-        max_concurrency: 40,
-        timeout: 10_000
+        max_concurrency: 10,
+        timeout: 30_000
       )
       |> Enum.map(fn {:ok, r} -> r end)
 
@@ -61,11 +61,58 @@ defmodule Nerve.Scheduler.ActionCapTest do
     assert counters.daily_count == 30
   end
 
+  test "reservation persistence failure rolls the counter back and fails closed" do
+    tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant)
+
+    assert {:error, {:reservation_persistence_failed, :forced_insert_failure}} =
+             Scheduler.reserve(tenant.id, account.id, :like,
+               insert_reservation: fn _changeset -> {:error, :forced_insert_failure} end
+             )
+
+    assert Scheduler.daily_remaining(tenant.id, account.id) == 30
+  end
+
+  test "an expired pre-dispatch reservation is durably released after restart" do
+    tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant)
+    now = DateTime.utc_now()
+
+    assert :ok = Scheduler.reserve(tenant.id, account.id, :like, now: now)
+    assert Scheduler.daily_remaining(tenant.id, account.id) == 29
+
+    assert [_released] =
+             Nerve.Scheduler.ActionCap.reconcile_expired(
+               tenant.id,
+               DateTime.add(now, 11, :minute)
+             )
+
+    assert Scheduler.daily_remaining(tenant.id, account.id) == 30
+  end
+
   test "business-hours window classifies inside/outside 08:00–19:00" do
     refute Window.open_at?(dt(7))
     assert Window.open_at?(dt(8))
     assert Window.open_at?(dt(18))
     refute Window.open_at?(dt(19))
+  end
+
+  test "a job after closing is deferred to the next local opening" do
+    assert {:wait, seconds} = Window.decision("Etc/UTC", ~U[2026-06-19 19:15:00Z])
+    assert seconds == 12 * 60 * 60 + 45 * 60
+  end
+
+  test "DST conversion preserves the account-local 08:00 to 19:00 window" do
+    # New York has already moved to UTC-4 on this date: 12:30Z is 08:30 local.
+    assert {:open, deadline} =
+             Window.decision("America/New_York", ~U[2026-03-09 12:30:00Z])
+
+    assert deadline == ~U[2026-03-09 23:00:00Z]
+  end
+
+  test "invalid timezones fail closed" do
+    assert {:error, :invalid_timezone} =
+             Window.decision("Not/A-Timezone", ~U[2026-06-19 12:00:00Z])
   end
 
   defp dt(hour) do

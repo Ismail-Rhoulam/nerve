@@ -107,6 +107,8 @@ export const ExecuteRequestSchema = z.object({
   connection_version: z.number().int().positive(),
   expected_egress_ip: z.string().ip(),
   expected_proxy_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  execute_before: z.string().datetime({ offset: true }),
+  authorization_token: z.string().min(32).max(4096),
   dry_run: z.boolean().default(false),
 });
 export type ExecuteRequest = z.infer<typeof ExecuteRequestSchema>;
@@ -133,10 +135,13 @@ export interface ExternalEvidence {
   browser_url: string | null;
   mutation_control: string | null;
   mutation_attempted: boolean;
+  read_after_write_verified?: boolean;
+  already_completed?: boolean;
   dry_run: boolean;
   egress_ip?: string;
   egress_timezone?: string;
   proxy_fingerprint?: string;
+  connection_version?: number;
 }
 
 /** Success response: the action ran (or was simulated under dry_run). */
@@ -171,6 +176,8 @@ export const InboxSyncRequestSchema = z.object({
   locale: z.string().min(2).max(35),
   timezone_id: z.string().min(1).max(64),
   connection_version: z.number().int().positive(),
+  expected_egress_ip: z.string().ip(),
+  expected_proxy_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   max_threads: z.number().int().min(1).max(100).default(25),
 });
 export type InboxSyncRequest = z.infer<typeof InboxSyncRequestSchema>;
@@ -183,7 +190,16 @@ export interface InboxMessage {
 }
 
 export type InboxSyncResponse =
-  | { ok: true; session_health: "ok"; messages: InboxMessage[]; storage_state: StorageState }
+  | {
+      ok: true;
+      session_health: "ok";
+      messages: InboxMessage[];
+      storage_state: StorageState;
+      egress_ip: string;
+      egress_timezone: string;
+      proxy_fingerprint: string;
+      connection_version: number;
+    }
   | { ok: false; session_health: "expired" | "challenged" | "restricted"; reauth_required: true };
 
 export const SessionValidationRequestSchema = z.object({

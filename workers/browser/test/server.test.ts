@@ -19,6 +19,7 @@ function makeApp(slots = 4, mockOpts: MockOptions = {}) {
     host: "127.0.0.1",
     port: 0,
     launcher,
+    authorizeMutation: async () => {},
     sessionPath: (userId) =>
       path.resolve(process.cwd(), "../../.tmp/browser", `server-${process.pid}`, `${userId}.json`),
   };
@@ -41,6 +42,8 @@ const validBody = {
     "http://u:p@gw.example.com:8000",
     "203.0.113.10",
   ),
+  execute_before: "2099-01-01T19:00:00Z",
+  authorization_token: "signed-test-authorization-token-0000000000000000",
   params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
   dry_run: true,
 };
@@ -230,6 +233,8 @@ describe("POST /execute — defaults", () => {
           "http://u:p@gw.example.com:8000",
           "203.0.113.10",
         ),
+        execute_before: "2099-01-01T19:00:00Z",
+        authorization_token: "signed-test-authorization-token-0000000000000000",
         params: { profile_url: "https://www.linkedin.com/in/someone/" },
       },
     });
@@ -263,6 +268,11 @@ describe("POST /inbox/sync", () => {
     locale: "en-US",
     timezone_id: "UTC",
     connection_version: 1,
+    expected_egress_ip: "203.0.113.10",
+    expected_proxy_fingerprint: proxyFingerprint(
+      "http://u:p@gw.example.com:8000",
+      "203.0.113.10",
+    ),
     max_threads: 25,
   };
 
@@ -282,6 +292,13 @@ describe("POST /inbox/sync", () => {
       session_health: "ok",
       messages: [],
       storage_state: { cookies: [], origins: [] },
+      egress_ip: "203.0.113.10",
+      egress_timezone: "UTC",
+      proxy_fingerprint: proxyFingerprint(
+        "http://u:p@gw.example.com:8000",
+        "203.0.113.10",
+      ),
+      connection_version: 1,
     });
     await app.close();
   });

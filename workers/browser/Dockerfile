@@ -29,8 +29,8 @@ RUN npm ci --omit=dev --no-audit --no-fund \
 # Compiled JS only — no sources, no dev tooling in the runtime image.
 COPY --from=build /app/dist ./dist
 
-# Per-user storageState volume (one JSON per user, mounted in prod).
-ENV SESSIONS_DIR=/var/lib/nerve/sessions
+# Decrypted storageState only exists in container memory and is deleted per operation.
+ENV SESSIONS_DIR=/dev/shm/nerve-sessions
 RUN mkdir -p ${SESSIONS_DIR} && chown -R pwuser:pwuser ${SESSIONS_DIR} /app
 
 # Localhost only (the two-seams law). Honored by the server's default WORKER_HOST.

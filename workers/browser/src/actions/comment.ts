@@ -11,12 +11,14 @@
  */
 
 import { SELECTORS, TIMEOUTS } from "./selectors.js";
-import { evidence, finalMutationClick, jitter, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
+import { evidence, finalMutationClick, jitter, navigateToTarget, requireEnabled, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
 
 export async function comment(ctx: ActionContext): Promise<ActionOutcome> {
   const postUrl = requireParam(ctx.params, "post_url");
   const body = requireParam(ctx.params, "comment_body");
   await navigateToTarget(ctx.page, postUrl, ctx.params, TIMEOUTS.settle);
+
+  if (await bodyVisible(ctx, body)) return outcome(ctx, postUrl, body, false, true);
 
   const box = ctx.page.getByRole("textbox", { name: SELECTORS.commentBox }).first();
   const present = await box.isVisible();
@@ -28,20 +30,32 @@ export async function comment(ctx: ActionContext): Promise<ActionOutcome> {
   await box.pressSequentially(body, { delay: jitter(60) });
 
   if (ctx.dryRun) {
-    return outcome(ctx, postUrl, body, true);
+    return outcome(ctx, postUrl, body, true, false);
   }
 
   const postButton = ctx.page.getByRole("button", { name: SELECTORS.postCommentButton }).first();
+  await requireEnabled(postButton, "post comment");
   await finalMutationClick(ctx, postUrl, "post_comment", () =>
     postButton.click({ timeout: TIMEOUTS.action }),
+    () => bodyVisible(ctx, body),
   );
-  return outcome(ctx, postUrl, body, false);
+  return outcome(ctx, postUrl, body, false, false);
 }
 
-function outcome(ctx: ActionContext, postUrl: string, body: string, dryRun: boolean): ActionOutcome {
+async function bodyVisible(ctx: ActionContext, body: string): Promise<boolean> {
+  return ctx.page.getByText
+    ? ctx.page.getByText(body, { exact: true }).first().isVisible()
+    : false;
+}
+
+function outcome(ctx: ActionContext, postUrl: string, body: string, dryRun: boolean, alreadyCompleted: boolean): ActionOutcome {
+  const externalEvidence = evidence(ctx, postUrl, "post_comment", !dryRun && !alreadyCompleted);
+  externalEvidence.read_after_write_verified = !dryRun;
+  externalEvidence.already_completed = alreadyCompleted;
+
   return {
-    result: { action: "comment", post_url: postUrl, comment_length: body.length, posted: !dryRun },
-    externalEvidence: evidence(ctx, postUrl, "post_comment", !dryRun),
+    result: { action: "comment", post_url: postUrl, comment_length: body.length, posted: !dryRun && !alreadyCompleted, already_completed: alreadyCompleted },
+    externalEvidence,
     events: [
       {
         event_type: "comment_posted",

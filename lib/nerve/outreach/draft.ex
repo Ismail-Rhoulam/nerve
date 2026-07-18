@@ -27,6 +27,7 @@ defmodule Nerve.Outreach.Draft do
     field :dispatched_at, :utc_datetime_usec
     field :reply_body, :string
     field :reply_classification, :string
+    field :authorization_version, :integer, default: 1
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -62,6 +63,7 @@ defmodule Nerve.Outreach.Draft do
     |> put_change(:status, "approved")
     |> put_change(:approved_by, approver_id)
     |> put_change(:approved_at, DateTime.utc_now())
+    |> optimistic_lock(:authorization_version)
   end
 
   def approval_changeset(%__MODULE__{} = draft, _attrs, _approver_id) do
@@ -74,11 +76,14 @@ defmodule Nerve.Outreach.Draft do
   def reject_changeset(%__MODULE__{} = draft, approver_id) do
     draft
     |> change(status: "rejected", approved_by: approver_id, approved_at: DateTime.utc_now())
+    |> optimistic_lock(:authorization_version)
   end
 
   @doc false
   def dispatch_changeset(%__MODULE__{status: "approved"} = draft) do
-    change(draft, status: "dispatched", dispatched_at: DateTime.utc_now())
+    draft
+    |> change(status: "dispatched", dispatched_at: DateTime.utc_now())
+    |> optimistic_lock(:authorization_version)
   end
 
   def dispatch_changeset(%__MODULE__{} = draft) do

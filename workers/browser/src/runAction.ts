@@ -24,6 +24,7 @@ import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
   installSessionState,
+  removeSessionState,
   saveSession,
   sessionPathFor,
   type BrowserLauncher,
@@ -31,6 +32,7 @@ import {
   type BrowserContextLike,
 } from "./session.js";
 import type { ExecuteRequest, ExecuteResponse, ExternalEvidence, WorkerEvent } from "./types.js";
+import { authorizeMutation } from "./authorization.js";
 
 /** Launch tuning. Chrome-for-Testing is heavy — cap V8 + shared memory so one
  * context/one page stays within the RAM a slot budgets (gh#38489). */
@@ -41,6 +43,7 @@ export interface RunActionDeps {
   launcher: BrowserLauncher;
   /** Override the per-account storageState path resolver (tests inject a temp dir). */
   sessionPath?: (linkedinAccountId: string) => string;
+  authorizeMutation?: (req: ExecuteRequest) => Promise<void>;
 }
 
 export async function runAction(
@@ -110,9 +113,18 @@ export async function runAction(
       actionAttemptId: req.action_attempt_id,
       params: req.params,
       dryRun: req.dry_run,
+      executeBefore: req.execute_before,
+      authorizeMutation: () => (deps.authorizeMutation ?? authorizeMutation)(req),
     };
     const outcome = await dispatchAction(req.action, ctx);
-    completedEvidence = outcome.externalEvidence;
+    const externalEvidence: ExternalEvidence = {
+      ...outcome.externalEvidence,
+      egress_ip: egress.ip,
+      egress_timezone: egress.timezone,
+      proxy_fingerprint: fingerprint,
+      connection_version: req.connection_version,
+    };
+    completedEvidence = externalEvidence;
 
     // Persist the REFRESHED session so rotated cookies carry to the next action.
     const storageState = await saveSession(context, storageStatePath);
@@ -122,7 +134,7 @@ export async function runAction(
       outcome: "succeeded",
       session_health: "ok",
       result: outcome.result,
-      external_evidence: outcome.externalEvidence,
+      external_evidence: externalEvidence,
       events: outcome.events,
       storage_state: storageState,
     };
@@ -168,6 +180,7 @@ export async function runAction(
     // leaked slot's worth of RAM, the one resource the roster (N) is sized against.
     await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
+    await removeSessionState(storageStatePath).catch(() => {});
   }
 }
 
@@ -186,6 +199,7 @@ function baseEvidence(
     mutation_control: null,
     mutation_attempted: mutationAttempted,
     dry_run: req.dry_run,
+    connection_version: req.connection_version,
   };
 }
 

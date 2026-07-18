@@ -67,6 +67,43 @@ defmodule Nerve.HandoffsTest do
     assert Conversations.get!(ctx.tenant, ctx.conversation.id).owner_type == "automation"
   end
 
+  test "signal edits and deactivation create an auditable version chain", ctx do
+    {:ok, original} =
+      Handoffs.create_signal(ctx.tenant, %{
+        name: "Pricing",
+        description: "Pricing question",
+        examples: ["pricing"],
+        conditions: %{"phrases" => ["pricing"]},
+        assignee_user_id: ctx.user.id,
+        notification_policy: %{"in_app" => true, "email" => true}
+      })
+
+    assert {:ok, edited} =
+             Handoffs.update_signal(ctx.tenant, original.id, %{
+               description: "Pricing or commercial terms",
+               examples: ["pricing", "commercial terms"],
+               conditions: %{"phrases" => ["pricing", "commercial terms"]},
+               notification_policy: %{"in_app" => true, "email" => false}
+             })
+
+    assert edited.version == 2
+    assert edited.signal_key == original.signal_key
+    assert edited.supersedes_id == original.id
+    assert edited.active
+    assert [^edited] = Handoffs.list_active_signals(ctx.tenant)
+
+    assert [v2, v1] = Handoffs.list_signal_versions(ctx.tenant, original.signal_key)
+    assert v2.id == edited.id
+    assert v1.id == original.id
+    refute v1.active
+
+    assert {:ok, deactivated} = Handoffs.deactivate_signal(ctx.tenant, edited.id)
+    assert deactivated.version == 3
+    refute deactivated.active
+    assert Handoffs.list_active_signals(ctx.tenant) == []
+    assert length(Handoffs.list_signal_versions(ctx.tenant, original.signal_key)) == 3
+  end
+
   test "only the assignee can acknowledge and resolve a handoff", ctx do
     other = user_fixture(ctx.tenant)
 

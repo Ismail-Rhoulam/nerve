@@ -11,6 +11,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
      |> assign(page_title: "LinkedIn accounts")
      |> assign(account_form: to_form(%{}, as: "account"))
      |> assign(connection_form: to_form(%{}, as: "connection"))
+     |> assign(proxy_providers: LinkedIn.available_proxy_providers())
      |> load_accounts()}
   end
 
@@ -48,30 +49,34 @@ defmodule NerveWeb.LinkedInAccountsLive do
     tenant = socket.assigns.current_tenant
     account = LinkedIn.get_account!(tenant, id)
     attrs = connection_attrs(params)
+    provider_ref = compact(params)["provider_ref"]
 
-    if attrs == %{} do
+    if attrs == %{} and is_nil(provider_ref) do
       {:noreply,
        put_flash(
          socket,
          :error,
-         "Add a session, proxy, profile URL, or timezone before saving."
+         "Add a session, proxy provider, profile URL, or timezone before saving."
        )}
     else
-      case LinkedIn.update_connection(tenant, account, attrs) do
-        {:ok, updated} ->
-          {:noreply,
-           socket
-           |> put_flash(
-             :info,
-             "Connection material saved for #{updated.name}. Validate before automation."
-           )
-           |> load_accounts()}
-
-        {:error, changeset} ->
+      with {:ok, _assignment} <- maybe_provision_proxy(tenant, account.id, provider_ref),
+           {:ok, updated} <- LinkedIn.update_connection(tenant, account, attrs) do
+        {:noreply,
+         socket
+         |> put_flash(
+           :info,
+           "Connection material saved for #{updated.name}. Validate before automation."
+         )
+         |> load_accounts()}
+      else
+        {:error, %Ecto.Changeset{} = changeset} ->
           {:noreply,
            socket
            |> put_flash(:error, "Could not save connection material.")
            |> assign(connection_form: to_form(changeset, as: "connection"))}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Proxy provider rejected: #{humanize(reason)}.")}
       end
     end
   end
@@ -242,7 +247,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
             value={configured_label(row.account.session_state)}
             icon="hero-circle-stack"
           />
-          <.fact label="Proxy" value={proxy_label(row.account.proxy_url)} icon="hero-globe-alt" />
+          <.fact label="Proxy" value={proxy_label(row.assignment)} icon="hero-globe-alt" />
           <.fact label="Timezone" value={row.account.timezone} icon="hero-clock" />
           <.fact label="Locale" value={row.account.locale} icon="hero-language" />
           <.fact label="Daily left" value={row.daily_remaining} icon="hero-bolt" />
@@ -263,11 +268,12 @@ defmodule NerveWeb.LinkedInAccountsLive do
               placeholder={row.account.profile_url || "https://www.linkedin.com/in/..."}
             />
             <.input
-              name="connection[proxy_url]"
-              value=""
-              type="password"
-              label="Dedicated proxy URL"
-              placeholder={proxy_placeholder(row.account)}
+              name="connection[provider_ref]"
+              value={row.assignment && row.assignment.provider_ref}
+              type="select"
+              label="Managed proxy provider"
+              prompt="Select an allowlisted provider"
+              options={@proxy_providers}
             />
             <.input
               name="connection[session_state]"
@@ -315,7 +321,11 @@ defmodule NerveWeb.LinkedInAccountsLive do
       tenant
       |> LinkedIn.list_accounts()
       |> Enum.map(fn account ->
-        %{account: account, daily_remaining: Scheduler.daily_remaining(tenant.id, account.id)}
+        %{
+          account: account,
+          assignment: LinkedIn.proxy_assignment(tenant, account),
+          daily_remaining: Scheduler.daily_remaining(tenant.id, account.id)
+        }
       end)
 
     assign(socket, rows: rows)
@@ -324,8 +334,13 @@ defmodule NerveWeb.LinkedInAccountsLive do
   defp connection_attrs(params) do
     params
     |> compact()
-    |> Map.take(["profile_url", "proxy_url", "session_state", "locale", "timezone"])
+    |> Map.take(["profile_url", "session_state", "locale", "timezone"])
   end
+
+  defp maybe_provision_proxy(_tenant, _account_id, nil), do: {:ok, nil}
+
+  defp maybe_provision_proxy(tenant, account_id, provider_ref),
+    do: LinkedIn.provision_proxy(tenant, account_id, provider_ref)
 
   attr :label, :string, required: true
   attr :value, :any, required: true
@@ -399,12 +414,7 @@ defmodule NerveWeb.LinkedInAccountsLive do
   defp configured_label(_), do: "Configured"
 
   defp proxy_label(nil), do: "Missing"
-  defp proxy_label(""), do: "Missing"
-  defp proxy_label(url), do: redact_proxy(url)
-
-  defp proxy_placeholder(%{proxy_url: nil}), do: "http://user:pass@proxy.example:8000"
-  defp proxy_placeholder(%{proxy_url: ""}), do: "http://user:pass@proxy.example:8000"
-  defp proxy_placeholder(_account), do: "Configured; paste a new proxy to replace it"
+  defp proxy_label(assignment), do: assignment.provider_ref
 
   defp session_placeholder(%{session_state: nil}), do: ~s({"cookies":[],"origins":[]})
   defp session_placeholder(%{session_state: ""}), do: ~s({"cookies":[],"origins":[]})
@@ -425,21 +435,6 @@ defmodule NerveWeb.LinkedInAccountsLive do
   defp health_tone("healthy"), do: "emerald"
   defp health_tone("unknown"), do: "zinc"
   defp health_tone(_), do: "rose"
-
-  defp redact_proxy(url) do
-    case URI.parse(url) do
-      %URI{scheme: nil} ->
-        "Configured"
-
-      %URI{} = uri ->
-        host = uri.host || "proxy"
-        port = if uri.port, do: ":#{uri.port}", else: ""
-        auth = if uri.userinfo, do: "***:***@", else: ""
-        "#{uri.scheme}://#{auth}#{host}#{port}"
-    end
-  rescue
-    _ -> "Configured"
-  end
 
   defp compact(attrs) do
     attrs

@@ -20,6 +20,7 @@ defmodule Nerve.Campaigns.Campaign do
     field :status, :string, default: "draft"
     field :max_followups, :integer, default: 2
     field :followup_interval_days, :integer, default: 3
+    field :authorization_version, :integer, default: 1
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -44,6 +45,7 @@ defmodule Nerve.Campaigns.Campaign do
     |> validate_inclusion(:status, @statuses)
     |> validate_number(:max_followups, greater_than_or_equal_to: 0, less_than_or_equal_to: 5)
     |> validate_number(:followup_interval_days, greater_than: 0, less_than_or_equal_to: 30)
+    |> optimistic_lock(:authorization_version)
     |> foreign_key_constraint(:linkedin_account_id,
       name: :campaigns_linkedin_account_tenant_fkey
     )

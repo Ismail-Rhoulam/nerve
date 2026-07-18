@@ -37,6 +37,8 @@ defmodule Nerve.BrowserOps.Client do
         locale,
         timezone_id,
         connection_version,
+        expected_egress_ip,
+        expected_proxy_fingerprint,
         max_threads \\ 25
       ) do
     req = Req.new(base_url: pool_url(), receive_timeout: 90_000) |> Req.merge(req_options())
@@ -50,6 +52,8 @@ defmodule Nerve.BrowserOps.Client do
              locale: locale,
              timezone_id: timezone_id,
              connection_version: connection_version,
+             expected_egress_ip: expected_egress_ip,
+             expected_proxy_fingerprint: expected_proxy_fingerprint,
              max_threads: max_threads
            }
          ) do

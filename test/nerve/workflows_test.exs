@@ -6,7 +6,7 @@ defmodule Nerve.WorkflowsTest do
   """
   use Nerve.DataCase, async: false
 
-  alias Nerve.{LinkedIn, Outreach, Prospects, Workflows}
+  alias Nerve.{Events, LinkedIn, Outreach, Prospects, Suppressions, Workflows}
   alias Nerve.Workflows.ActionWorker
 
   setup do
@@ -25,9 +25,18 @@ defmodule Nerve.WorkflowsTest do
   # resolves on (succeeded / failed_safe / outcome_unknown), not the old {ok:true}.
   defp stub_browser_ok do
     Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      request = Jason.decode!(body)
+
       Req.Test.json(conn, %{
         "outcome" => "succeeded",
-        "external_evidence" => %{"verified" => true},
+        "external_evidence" => %{
+          "verified" => true,
+          "egress_ip" => request["expected_egress_ip"],
+          "egress_timezone" => request["timezone_id"],
+          "proxy_fingerprint" => request["expected_proxy_fingerprint"],
+          "connection_version" => request["connection_version"]
+        },
         "storage_state" => %{"cookies" => [], "origins" => []}
       })
     end)
@@ -317,7 +326,7 @@ defmodule Nerve.WorkflowsTest do
                retry_state
              )
 
-    assert Workflows.get_state(ctx.tenant, ctx.prospect.id).stage == "done"
+    assert Workflows.get_state(ctx.tenant, ctx.prospect.id).stage == "followup_wait"
   end
 
   test "message dispatch pauses when its LinkedIn account is unavailable", ctx do
@@ -357,6 +366,78 @@ defmodule Nerve.WorkflowsTest do
     assert state.paused
     assert state.paused_reason == "inbound_reply"
     # The core invariant: a reply cancels pending automation — no job remains.
+    assert all_enqueued(worker: ActionWorker) == []
+  end
+
+  test "automatic follow-ups stop exactly at the campaign maximum", ctx do
+    account = LinkedIn.get_account!(ctx.tenant, ctx.campaign.linkedin_account_id)
+
+    campaign =
+      active_campaign_fixture(ctx.tenant, %{
+        linkedin_account: account,
+        automation_policy: "automatic",
+        max_followups: 2,
+        followup_interval_days: 3
+      })
+
+    {:ok, prospect} =
+      Prospects.apply_scores(ctx.tenant, ctx.prospect, %{
+        fit_score: 80,
+        fit_band: "priority",
+        warmth_score: 55
+      })
+
+    {:ok, prospect} = Prospects.update_lifecycle(ctx.tenant, prospect, %{connected: true})
+    {:ok, _state} = Workflows.start_campaign_prospect(ctx.tenant, campaign, prospect)
+
+    Enum.each(1..4, fn _ -> step(ctx.tenant, prospect.id) end)
+    assert step(ctx.tenant, prospect.id) == "followup_wait"
+    assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 0
+
+    assert step(ctx.tenant, prospect.id) == "followup_wait"
+    assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 1
+
+    assert step(ctx.tenant, prospect.id) == "done"
+    assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 2
+
+    followups =
+      prospect.prospect_ref
+      |> Events.history(limit: 100)
+      |> Enum.count(&(&1.event_type == "followup_sent"))
+
+    assert followups == 2
+
+    assert :ok =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, prospect.id),
+               Workflows.get_state(ctx.tenant, prospect.id)
+             )
+
+    assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 2
+  end
+
+  test "permanent suppression cannot be bypassed by resume or re-enrollment", ctx do
+    prospect = qualify_fit(ctx.tenant, ctx.prospect)
+    {:ok, _state} = Workflows.start_campaign_prospect(ctx.tenant, ctx.campaign, prospect)
+
+    assert {:ok, _suppression} =
+             Suppressions.suppress(ctx.tenant, prospect.id, %{
+               reason: "opt_out",
+               matched_phrase: "stop"
+             })
+
+    assert :ok = Workflows.halt_for_suppression(ctx.tenant, prospect.id)
+
+    assert {:error, :prospect_suppressed} =
+             Workflows.resume_after_handoff(ctx.tenant, prospect.id)
+
+    assert {:error, :prospect_suppressed} =
+             Workflows.start_campaign_prospect(ctx.tenant, ctx.campaign, prospect)
+
+    state = Workflows.get_state(ctx.tenant, prospect.id)
+    assert state.stage == "frozen"
+    assert state.paused_reason == "prospect_suppressed"
     assert all_enqueued(worker: ActionWorker) == []
   end
 

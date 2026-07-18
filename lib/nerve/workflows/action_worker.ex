@@ -21,10 +21,18 @@ defmodule Nerve.Workflows.ActionWorker do
   defp run_open_state(tenant, state) do
     account = LinkedIn.get_account!(tenant, state.linkedin_account_id)
 
-    case Scheduler.window_status(account) do
-      :closed_for_today -> {:cancel, "account business window closed"}
-      {:wait, seconds} -> {:snooze, seconds}
-      :open -> Workflows.run_step(tenant, Prospects.get!(tenant, state.prospect_id), state)
+    case Scheduler.execution_window(account) do
+      {:wait, seconds} ->
+        {:snooze, seconds}
+
+      {:open, execute_before} ->
+        Workflows.run_step(tenant, Prospects.get!(tenant, state.prospect_id), state,
+          execute_before: execute_before
+        )
+
+      {:error, :invalid_timezone} ->
+        {:ok, _account} = LinkedIn.pause_account(tenant, account, "invalid_timezone")
+        {:cancel, "account timezone is invalid"}
     end
   end
 

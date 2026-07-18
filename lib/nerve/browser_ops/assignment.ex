@@ -8,6 +8,7 @@ defmodule Nerve.LinkedIn.ProxyAssignment do
     field :tenant_id, :binary_id
     field :proxy_url, Nerve.EncryptedBinary, redact: true
     field :provider_ref, :string
+    field :credential_version, :integer, default: 1
     field :status, :string, default: "active"
     field :request_count, :integer, default: 0
     field :last_used_at, :utc_datetime_usec
@@ -27,6 +28,7 @@ defmodule Nerve.LinkedIn.ProxyAssignment do
       :linkedin_account_id,
       :proxy_url,
       :provider_ref,
+      :credential_version,
       :status,
       :request_count,
       :last_used_at,
@@ -37,7 +39,13 @@ defmodule Nerve.LinkedIn.ProxyAssignment do
       :verified_at,
       :verified_connection_version
     ])
-    |> validate_required([:tenant_id, :linkedin_account_id, :proxy_url])
+    |> validate_required([
+      :tenant_id,
+      :linkedin_account_id,
+      :proxy_url,
+      :provider_ref,
+      :credential_version
+    ])
     |> validate_inclusion(:status, ~w(active provisioning failed))
     |> validate_length(:verified_fingerprint, is: 64)
     |> unique_constraint(:verified_egress_ip,

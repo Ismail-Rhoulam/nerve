@@ -79,6 +79,10 @@ if config_env() == :prod do
     System.get_env("SECRET_KEY_BASE") ||
       raise "SECRET_KEY_BASE is required (generate with `mix phx.gen.secret`)"
 
+  config :nerve,
+         :browser_authorization_secret,
+         System.get_env("BROWSER_AUTHORIZATION_SECRET") || secret_key_base
+
   host = System.get_env("PHX_HOST") || "example.com"
   port = String.to_integer(System.get_env("PORT") || "4000")
 

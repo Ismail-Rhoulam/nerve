@@ -1,39 +1,79 @@
 defmodule Nerve.Scheduler.Window do
-  @moduledoc """
-  The business-hours gate (.docs/05 invariant #1): actions only dispatch inside the
-  user's local 08:00–19:00. Returns `:open`, `{:wait, seconds}` before the window,
-  or `:closed_for_today` after it. An unknown timezone fails closed (never fire).
-  """
-  alias Nerve.Tenancy.Tenant
+  @moduledoc "Account-local business-window scheduling and final dispatch deadlines."
+
   alias Nerve.LinkedIn.LinkedInAccount
+  alias Nerve.Tenancy.Tenant
 
-  @open_hour 8
-  @close_hour 19
+  @open_time ~T[08:00:00]
+  @close_time ~T[19:00:00]
 
-  @spec status(Tenant.t() | String.t()) :: :open | {:wait, non_neg_integer()} | :closed_for_today
-  def status(%Tenant{timezone: tz}), do: status(tz)
-  def status(%LinkedInAccount{timezone: tz}), do: status(tz)
+  @type decision :: {:open, DateTime.t()} | {:wait, pos_integer()} | {:error, :invalid_timezone}
 
-  def status(tz) when is_binary(tz) do
-    case DateTime.now(tz, Tz.TimeZoneDatabase) do
-      {:ok, now} -> classify(now)
-      _ -> :closed_for_today
+  def decision(subject, now \\ DateTime.utc_now())
+  def decision(%Tenant{timezone: timezone}, now), do: decision(timezone, now)
+  def decision(%LinkedInAccount{timezone: timezone}, now), do: decision(timezone, now)
+
+  def decision(timezone, %DateTime{} = now) when is_binary(timezone) do
+    with {:ok, local_now} <- DateTime.shift_zone(now, timezone, Tz.TimeZoneDatabase) do
+      classify(local_now, now, timezone)
+    else
+      _ -> {:error, :invalid_timezone}
     end
   end
 
-  defp classify(%DateTime{hour: hour} = now) do
+  def status(subject, now \\ DateTime.utc_now()) do
+    case decision(subject, now) do
+      {:open, _deadline} -> :open
+      other -> other
+    end
+  end
+
+  defp classify(local_now, utc_now, timezone) do
+    local_time = DateTime.to_time(local_now)
+
     cond do
-      hour < @open_hour -> {:wait, seconds_until_open(now)}
-      hour >= @close_hour -> :closed_for_today
-      true -> :open
+      Time.compare(local_time, @open_time) == :lt ->
+        wait_until(DateTime.to_date(local_now), utc_now, timezone)
+
+      Time.compare(local_time, @close_time) != :lt ->
+        wait_until(Date.add(DateTime.to_date(local_now), 1), utc_now, timezone)
+
+      true ->
+        case local_datetime(DateTime.to_date(local_now), @close_time, timezone) do
+          {:ok, close_at} -> {:open, DateTime.shift_zone!(close_at, "Etc/UTC")}
+          {:error, _reason} -> {:error, :invalid_timezone}
+        end
     end
   end
 
-  defp seconds_until_open(now) do
-    open = %{now | hour: @open_hour, minute: 0, second: 0, microsecond: {0, 0}}
-    max(0, DateTime.diff(open, now, :second))
+  defp wait_until(date, utc_now, timezone) do
+    case local_datetime(date, @open_time, timezone) do
+      {:ok, opens_at} ->
+        seconds =
+          opens_at
+          |> DateTime.shift_zone!("Etc/UTC")
+          |> DateTime.diff(utc_now, :second)
+          |> max(1)
+
+        {:wait, seconds}
+
+      {:error, _reason} ->
+        {:error, :invalid_timezone}
+    end
   end
 
-  @doc "True if `at` (a DateTime in the tenant tz) falls inside the active window."
-  def open_at?(%DateTime{hour: hour}), do: hour >= @open_hour and hour < @close_hour
+  defp local_datetime(date, time, timezone) do
+    case DateTime.new(date, time, timezone, Tz.TimeZoneDatabase) do
+      {:ok, datetime} -> {:ok, datetime}
+      {:ambiguous, first, _second} -> {:ok, first}
+      {:gap, _before, after_gap} -> {:ok, after_gap}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "True when a timezone-aware local DateTime falls inside the active window."
+  def open_at?(%DateTime{} = datetime) do
+    time = DateTime.to_time(datetime)
+    Time.compare(time, @open_time) != :lt and Time.compare(time, @close_time) == :lt
+  end
 end

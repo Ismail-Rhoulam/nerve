@@ -9,12 +9,12 @@ defmodule NerveWeb.HandoffsLive do
     if connected?(socket),
       do: Phoenix.PubSub.subscribe(Nerve.PubSub, Nerve.Notifications.topic(tenant))
 
-    {:ok,
-     socket |> assign(page_title: "Handoffs", form: to_form(%{}, as: "signal")) |> load_all()}
+    {:ok, socket |> assign(page_title: "Handoffs", form: empty_form()) |> load_all()}
   end
 
   @impl true
   def handle_info({:handoff_notification, _payload}, socket), do: {:noreply, load_all(socket)}
+  def handle_info({:safety_notification, _payload}, socket), do: {:noreply, load_all(socket)}
 
   @impl true
   def handle_event("save", %{"signal" => params}, socket) do
@@ -24,21 +24,66 @@ defmodule NerveWeb.HandoffsLive do
       name: params["name"],
       description: params["description"],
       examples: split(params["examples"]),
+      conditions: %{"phrases" => split(params["examples"])},
       severity: params["severity"],
       confidence_threshold: float(params["confidence_threshold"]),
-      assignee_user_id: socket.assigns.current_user.id
+      assignee_user_id: socket.assigns.current_user.id,
+      notification_policy: %{
+        "in_app" => true,
+        "email" => params["email"] == "true"
+      }
     }
 
-    case Handoffs.create_signal(tenant, attrs) do
+    result =
+      case params["id"] do
+        id when is_binary(id) and id != "" -> Handoffs.update_signal(tenant, id, attrs)
+        _ -> Handoffs.create_signal(tenant, attrs)
+      end
+
+    case result do
       {:ok, _} ->
         {:noreply,
          socket
-         |> put_flash(:info, "Handoff signal activated.")
-         |> assign(form: to_form(%{}, as: "signal"))
+         |> put_flash(:info, "Handoff signal version saved.")
+         |> assign(form: empty_form())
          |> load_all()}
 
       {:error, changeset} ->
         {:noreply, assign(socket, form: to_form(changeset, as: "signal"))}
+    end
+  end
+
+  def handle_event("edit", %{"id" => id}, socket) do
+    signal = Handoffs.get_signal!(socket.assigns.current_tenant, id)
+
+    form =
+      to_form(
+        %{
+          "id" => signal.id,
+          "name" => signal.name,
+          "description" => signal.description,
+          "examples" => Enum.join(signal.examples, "\n"),
+          "severity" => signal.severity,
+          "confidence_threshold" => signal.confidence_threshold,
+          "email" => Map.get(signal.notification_policy, "email", true)
+        },
+        as: "signal"
+      )
+
+    {:noreply, assign(socket, form: form)}
+  end
+
+  def handle_event("deactivate", %{"id" => id}, socket) do
+    case Handoffs.deactivate_signal(socket.assigns.current_tenant, id) do
+      {:ok, _version} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Handoff signal deactivated.")
+         |> assign(form: empty_form())
+         |> load_all()}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Could not deactivate: #{inspect(reason)}")}
     end
   end
 
@@ -77,6 +122,7 @@ defmodule NerveWeb.HandoffsLive do
           phx-submit="save"
           class="mt-4 space-y-4"
         >
+          <.input field={@form[:id]} type="hidden" />
           <.input field={@form[:name]} label="Signal name" required /><.input
             field={@form[:description]}
             type="textarea"
@@ -101,7 +147,8 @@ defmodule NerveWeb.HandoffsLive do
             value="normal"
             label="Priority"
             options={[{"Normal", "normal"}, {"High", "high"}, {"Urgent", "urgent"}]}
-          /><.button type="submit">Activate signal</.button>
+          /><.input field={@form[:email]} type="checkbox" label="Email notification" />
+          <.button type="submit">Save signal version</.button>
         </.form>
       </section>
       <section class="space-y-3">
@@ -139,8 +186,13 @@ defmodule NerveWeb.HandoffsLive do
     </div>
     <section class="mt-6 nerve-panel p-5">
       <h2 class="font-semibold">Active signals</h2><ul class="mt-3 space-y-2">
-        <li :for={signal <- @signals}>
-          <strong>{signal.name}</strong> · v{signal.version} · {signal.severity}
+        <li :for={signal <- @signals} class="flex items-center justify-between gap-3">
+          <strong>{signal.name}</strong>
+          · v{signal.version} · {signal.severity}
+          <span class="flex gap-2">
+            <.button phx-click="edit" phx-value-id={signal.id}>Edit</.button>
+            <.button phx-click="deactivate" phx-value-id={signal.id}>Deactivate</.button>
+          </span>
         </li>
       </ul>
     </section>
@@ -177,5 +229,11 @@ defmodule NerveWeb.HandoffsLive do
       {number, _} -> number
       :error -> 0.8
     end
+  end
+
+  defp empty_form do
+    to_form(%{"email" => true, "severity" => "normal", "confidence_threshold" => 0.8},
+      as: "signal"
+    )
   end
 end

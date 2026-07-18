@@ -18,9 +18,28 @@ defmodule Nerve.Campaigns do
   end
 
   def update_campaign(%Tenant{} = tenant, %Campaign{} = campaign, attrs) do
-    Tenancy.with_tenant(tenant, fn ->
-      campaign |> Campaign.changeset(stringify(attrs)) |> Repo.update()
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+
+      current =
+        Repo.one!(from stored in Campaign, where: stored.id == ^campaign.id, lock: "FOR UPDATE")
+
+      case current |> Campaign.changeset(stringify(attrs)) |> Repo.update() do
+        {:ok, updated} ->
+          if updated.status == "paused" and current.status != "paused" do
+            cancel_pending_jobs(updated.id)
+          end
+
+          updated
+
+        {:error, reason} ->
+          Repo.rollback(reason)
+      end
     end)
+    |> case do
+      {:ok, updated} -> {:ok, updated}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   def get_campaign!(%Tenant{} = tenant, id),
@@ -30,6 +49,16 @@ defmodule Nerve.Campaigns do
     Tenancy.with_tenant(tenant, fn ->
       Repo.all(from campaign in Campaign, order_by: campaign.name)
     end)
+  end
+
+  defp cancel_pending_jobs(campaign_id) do
+    query =
+      from job in Oban.Job,
+        where:
+          job.state in ["scheduled", "available", "retryable", "suspended"] and
+            fragment("?->>'campaign_id' = ?", job.args, ^campaign_id)
+
+    Oban.delete_all_jobs(query)
   end
 
   defp stringify(map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)

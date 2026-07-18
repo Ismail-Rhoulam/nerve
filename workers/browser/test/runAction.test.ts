@@ -6,11 +6,12 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { runAction } from "../src/runAction.js";
+import { runAction, type RunActionDeps } from "../src/runAction.js";
 import { ExecuteRequestSchema } from "../src/types.js";
 import { proxyFingerprint } from "../src/egress.js";
 import { makeMockLauncher } from "./mockPlaywright.js";
 import path from "node:path";
+import { access } from "node:fs/promises";
 
 const sessionPath = (userId: string) =>
   path.resolve(process.cwd(), "../../.tmp/browser", `action-${process.pid}`, `${userId}.json`);
@@ -32,10 +33,19 @@ function req(overrides: Record<string, unknown> = {}) {
       "http://puser:ppass@gw.example.com:8000",
       "203.0.113.10",
     ),
+    execute_before: "2099-01-01T19:00:00Z",
+    authorization_token: "signed-test-authorization-token-0000000000000000",
     params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
     dry_run: false,
     ...overrides,
   });
+}
+
+function deps(
+  launcher: RunActionDeps["launcher"],
+  authorizeMutation: NonNullable<RunActionDeps["authorizeMutation"]> = async () => {},
+): RunActionDeps {
+  return { launcher, sessionPath, authorizeMutation };
 }
 
 describe("runAction — re-auth routing (no action on a dead session)", () => {
@@ -45,7 +55,7 @@ describe("runAction — re-auth routing (no action on a dead session)", () => {
       authedVisible: false,
     });
 
-    const res = await runAction(req(), { launcher, sessionPath });
+    const res = await runAction(req(), deps(launcher));
 
     expect(res).toMatchObject({
       ok: false,
@@ -67,10 +77,13 @@ describe("runAction — re-auth routing (no action on a dead session)", () => {
       authedVisible: true,
     });
 
-    const res = await runAction(req({ action: "connection_request", params: { profile_url: "https://www.linkedin.com/in/x/" } }), {
-      launcher,
-      sessionPath,
-    });
+    const res = await runAction(
+      req({
+        action: "connection_request",
+        params: { profile_url: "https://www.linkedin.com/in/x/" },
+      }),
+      deps(launcher),
+    );
 
     expect(res).toMatchObject({
       ok: false,
@@ -87,7 +100,7 @@ describe("runAction — re-auth routing (no action on a dead session)", () => {
 describe("runAction — happy path", () => {
   it("healthy like: clicks once, saves refreshed session, closes, returns events", async () => {
     const { launcher, log } = makeMockLauncher(); // authed + controls visible
-    const res = await runAction(req(), { launcher, sessionPath });
+    const res = await runAction(req(), deps(launcher));
 
     expect(res.ok).toBe(true);
     if (res.ok) {
@@ -107,11 +120,12 @@ describe("runAction — happy path", () => {
     expect(log.storageSaves[0]?.indexedDB).toBe(true); // indexedDB opt-in on save
     expect(log.loadedStorageState).toEqual({ cookies: [], origins: [] });
     expect(log.contextClosed && log.browserClosed).toBe(true);
+    await expect(access(sessionPath("linkedin-account-1"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("dry_run: does everything EXCEPT the final mutating click", async () => {
     const { launcher, log } = makeMockLauncher();
-    const res = await runAction(req({ dry_run: true }), { launcher, sessionPath });
+    const res = await runAction(req({ dry_run: true }), deps(launcher));
 
     expect(res.ok).toBe(true);
     if (res.ok) {
@@ -132,7 +146,7 @@ describe("runAction — happy path", () => {
           comment_body: "Great post, thanks for sharing.",
         },
       }),
-      { launcher, sessionPath },
+      deps(launcher),
     );
 
     expect(res.ok).toBe(true);
@@ -151,7 +165,7 @@ describe("runAction — happy path", () => {
           message_body: approved,
         },
       }),
-      { launcher, sessionPath },
+      deps(launcher),
     );
 
     expect(res).toMatchObject({
@@ -175,7 +189,7 @@ describe("runAction — happy path", () => {
           message_body: "Approved draft text.",
         },
       }),
-      { launcher, sessionPath },
+      deps(launcher),
     );
 
     expect(res).toMatchObject({
@@ -188,7 +202,7 @@ describe("runAction — happy path", () => {
 
   it("pins the per-account proxy and session on the context (never shared)", async () => {
     const { launcher, log } = makeMockLauncher();
-    await runAction(req(), { launcher, sessionPath });
+    await runAction(req(), deps(launcher));
 
     expect(log.launchedWith?.proxy.server).toBe("http://gw.example.com:8000");
     expect(log.launchedWith?.proxy.username).toBe("puser");
@@ -209,7 +223,7 @@ describe("runAction — happy path", () => {
     };
     const { launcher, log } = makeMockLauncher({ refreshedState: refreshed });
 
-    const result = await runAction(req({ storage_state: submitted }), { launcher, sessionPath });
+    const result = await runAction(req({ storage_state: submitted }), deps(launcher));
 
     expect(log.loadedStorageState).toEqual(submitted);
     expect(result).toMatchObject({ ok: true, storage_state: refreshed });
@@ -217,10 +231,121 @@ describe("runAction — happy path", () => {
 });
 
 describe("runAction — action failure", () => {
+  it("fails safely before the click when final authorization is denied", async () => {
+    const { launcher, log } = makeMockLauncher();
+    const res = await runAction(
+      req(),
+      deps(launcher, async () => {
+        throw new Error("mutation_authorization_denied:409");
+      }),
+    );
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      error: "mutation_authorization_denied:409",
+      external_evidence: { mutation_attempted: false },
+    });
+    expect(log.clicks).toBe(0);
+  });
+
+  it("fails safely without authorization or click after the execution deadline", async () => {
+    const { launcher, log } = makeMockLauncher();
+    let authorizationCalls = 0;
+    const res = await runAction(
+      req({ execute_before: "2020-01-01T00:00:00Z" }),
+      deps(launcher, async () => {
+        authorizationCalls += 1;
+      }),
+    );
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      error: "execution_deadline_expired",
+      external_evidence: { mutation_attempted: false },
+    });
+    expect(authorizationCalls).toBe(0);
+    expect(log.clicks).toBe(0);
+  });
+
+  it("treats an already-liked target as idempotent success without toggling it back", async () => {
+    const { launcher, log } = makeMockLauncher({ alreadyCompleted: true });
+    const res = await runAction(req(), deps(launcher));
+
+    expect(res).toMatchObject({
+      ok: true,
+      result: { action: "like", clicked: false, already_completed: true },
+      external_evidence: { mutation_attempted: false, already_completed: true },
+    });
+    expect(log.clicks).toBe(0);
+  });
+
+  it("treats already-followed and already-connected targets as idempotent success", async () => {
+    const followed = makeMockLauncher({ alreadyCompleted: true });
+    const followResult = await runAction(
+      req({ action: "follow", params: { profile_url: "https://www.linkedin.com/in/x/" } }),
+      deps(followed.launcher),
+    );
+
+    const connected = makeMockLauncher({ alreadyCompleted: true });
+    const connectResult = await runAction(
+      req({ action: "connection_request", params: { profile_url: "https://www.linkedin.com/in/x/" } }),
+      deps(connected.launcher),
+    );
+
+    expect(followResult).toMatchObject({
+      ok: true,
+      result: { clicked: false, already_completed: true },
+    });
+    expect(connectResult).toMatchObject({
+      ok: true,
+      result: { sent: false, already_completed: true },
+    });
+    expect(followed.log.clicks).toBe(0);
+    expect(connected.log.clicks).toBe(0);
+  });
+
+  it("fails safely before a disabled mutation control", async () => {
+    const { launcher, log } = makeMockLauncher({ controlsEnabled: false });
+    const res = await runAction(req(), deps(launcher));
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "failed_safe",
+      external_evidence: { mutation_attempted: false },
+    });
+    expect(log.clicks).toBe(0);
+  });
+
+  it("returns outcome_unknown when LinkedIn does not expose the post-action state", async () => {
+    const { launcher, log } = makeMockLauncher({ postconditionVisible: false });
+    const res = await runAction(req(), deps(launcher));
+
+    expect(res).toMatchObject({
+      ok: false,
+      outcome: "outcome_unknown",
+      external_evidence: { mutation_attempted: true },
+    });
+    expect(log.clicks).toBe(1);
+  });
+
+  it("re-queries after a DOM rerender and succeeds once durable state appears", async () => {
+    const { launcher, log } = makeMockLauncher({ postconditionFailures: 2 });
+    const res = await runAction(req(), deps(launcher));
+
+    expect(res).toMatchObject({
+      ok: true,
+      outcome: "succeeded",
+      external_evidence: { read_after_write_verified: true },
+    });
+    expect(log.clicks).toBe(1);
+  });
+
   it("fails before every click when the live proxy egress rotated", async () => {
     const { launcher, log } = makeMockLauncher({ egressIp: "203.0.113.99" });
 
-    const res = await runAction(req(), { launcher, sessionPath });
+    const res = await runAction(req(), deps(launcher));
 
     expect(res).toMatchObject({
       ok: false,
@@ -236,7 +361,7 @@ describe("runAction — action failure", () => {
     // Controls invisible => the action handler throws 'button not visible'.
     const { launcher, log } = makeMockLauncher({ controlsVisible: false });
 
-    const res = await runAction(req(), { launcher, sessionPath });
+    const res = await runAction(req(), deps(launcher));
     expect(res).toMatchObject({
       ok: false,
       outcome: "failed_safe",
@@ -245,12 +370,13 @@ describe("runAction — action failure", () => {
     expect(log.contextClosed).toBe(true); // finally still ran
     expect(log.browserClosed).toBe(true);
     expect(log.storageSaves).toHaveLength(0); // never saved on failure
+    await expect(access(sessionPath("linkedin-account-1"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("reports a failure after the final click as outcome_unknown and never failed_safe", async () => {
     const { launcher, log } = makeMockLauncher({ failAfterClickNumber: 1 });
 
-    const res = await runAction(req(), { launcher, sessionPath });
+    const res = await runAction(req(), deps(launcher));
 
     expect(res).toMatchObject({
       ok: false,
@@ -276,7 +402,7 @@ describe("runAction — action failure", () => {
           message_body: "Approved draft text.",
         },
       }),
-      { launcher, sessionPath },
+      deps(launcher),
     );
 
     expect(res).toMatchObject({

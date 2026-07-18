@@ -20,8 +20,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StorageStateSchema, type SessionHealth, type StorageState } from "./types.js";
 
-/** Where per-user storageState JSON lives (a mounted volume in prod). */
-export const SESSIONS_DIR = process.env.SESSIONS_DIR ?? "/var/lib/nerve/sessions";
+/** Ephemeral memory-backed workspace. PostgreSQL remains the durable session source. */
+export const SESSIONS_DIR = process.env.SESSIONS_DIR ?? "/dev/shm/nerve-sessions";
 
 /** Playwright's per-context proxy config (subset we use). */
 export interface PlaywrightProxy {
@@ -34,6 +34,7 @@ export interface PlaywrightProxy {
 export interface LocatorLike {
   first(): LocatorLike;
   isVisible(): Promise<boolean>;
+  isEnabled?(): Promise<boolean>;
   click(opts?: { timeout?: number }): Promise<void>;
   pressSequentially(text: string, opts?: { delay?: number }): Promise<void>;
   fill(text: string): Promise<void>;
@@ -52,6 +53,7 @@ export interface PageLike {
   url(): string;
   waitForTimeout(ms: number): Promise<void>;
   getByRole(role: string, opts?: { name?: string | RegExp }): LocatorLike;
+  getByText?(text: string, opts?: { exact?: boolean }): LocatorLike;
   locator(selector: string): LocatorLike;
 }
 
@@ -161,7 +163,14 @@ export async function installSessionState(
     // needs this local development fallback when the destination already exists.
     await rm(storageStatePath, { force: true });
     await rename(temporaryPath, storageStatePath);
+  } finally {
+    await rm(temporaryPath, { force: true });
   }
+}
+
+/** Remove decrypted authentication material after every account operation. */
+export async function removeSessionState(storageStatePath: string): Promise<void> {
+  await rm(storageStatePath, { force: true });
 }
 
 /**

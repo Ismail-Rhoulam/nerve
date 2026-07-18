@@ -12,6 +12,14 @@ defmodule Nerve.LLM.StubAdapter do
   end
 
   @impl true
+  def draft_message(%{message_kind: "followup"} = dossier, _opts) do
+    name = dossier[:first_name] || "there"
+    hook = dossier[:interaction_hook] || "your recent post"
+
+    {:ok,
+     "Hi #{name} - following up once more on #{hook} (note #{dossier.followup_number}). Would a brief exchange be useful?"}
+  end
+
   def draft_message(dossier, _opts) do
     name = dossier[:first_name] || dossier["first_name"] || "there"
     hook = dossier[:interaction_hook] || dossier["interaction_hook"] || "your recent post"

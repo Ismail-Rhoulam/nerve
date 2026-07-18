@@ -3,6 +3,7 @@ import { resolveProxy } from "./proxy.js";
 import {
   checkSessionHealth,
   installSessionState,
+  removeSessionState,
   saveSession,
   sessionPathFor,
   type BrowserContextLike,
@@ -88,6 +89,7 @@ export async function runSessionValidation(
   } finally {
     await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
+    await removeSessionState(storageStatePath).catch(() => {});
   }
 }
 

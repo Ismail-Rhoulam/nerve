@@ -31,12 +31,34 @@ defmodule Nerve.ActionAttempts do
 
   def mark_dispatched(%Tenant{} = tenant, %ActionAttempt{} = attempt) do
     Tenancy.with_tenant(tenant, fn ->
-      attempt
-      |> ActionAttempt.outcome_changeset(%{
-        outcome: "pending",
-        dispatched_at: DateTime.utc_now()
-      })
-      |> Repo.update()
+      current =
+        Repo.one!(
+          from stored in ActionAttempt,
+            where: stored.id == ^attempt.id,
+            lock: "FOR UPDATE"
+        )
+
+      case current.outcome do
+        "reserved" -> current |> ActionAttempt.dispatch_changeset() |> Repo.update()
+        "dispatched" -> {:ok, current}
+        _resolved -> {:error, :already_resolved}
+      end
+    end)
+  end
+
+  def mark_authorized(%Tenant{} = tenant, %ActionAttempt{} = attempt) do
+    Tenancy.with_tenant(tenant, fn ->
+      current =
+        Repo.one!(
+          from stored in ActionAttempt,
+            where: stored.id == ^attempt.id,
+            lock: "FOR UPDATE"
+        )
+
+      case current |> ActionAttempt.authorization_changeset() |> Repo.update() do
+        {:ok, authorized} -> {:ok, authorized}
+        {:error, _changeset} -> {:error, :mutation_authorization_unavailable}
+      end
     end)
   end
 
@@ -56,10 +78,42 @@ defmodule Nerve.ActionAttempts do
             lock: "FOR UPDATE"
         )
 
-      if current.outcome == "pending" do
+      if current.outcome == "dispatched" do
         current |> ActionAttempt.outcome_changeset(attrs) |> Repo.update()
       else
         {:error, :already_resolved}
+      end
+    end)
+  end
+
+  def fetch(%Tenant{} = tenant, id) do
+    Tenancy.with_tenant(tenant, fn ->
+      case Repo.get(ActionAttempt, id) do
+        nil -> :error
+        attempt -> {:ok, attempt}
+      end
+    end)
+  end
+
+  def fail_reserved(%Tenant{} = tenant, %ActionAttempt{} = attempt, reason) do
+    Tenancy.with_tenant(tenant, fn ->
+      current =
+        Repo.one!(
+          from stored in ActionAttempt,
+            where: stored.id == ^attempt.id,
+            lock: "FOR UPDATE"
+        )
+
+      if current.outcome == "reserved" do
+        current
+        |> ActionAttempt.outcome_changeset(%{
+          outcome: "failed_safe",
+          error_reason: inspect(reason),
+          resolved_at: DateTime.utc_now()
+        })
+        |> Repo.update()
+      else
+        {:error, :already_dispatched}
       end
     end)
   end

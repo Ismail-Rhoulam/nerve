@@ -12,6 +12,7 @@ defmodule Nerve.Inbox do
       Nerve.Events,
       Nerve.Scoring,
       Nerve.BrowserOps,
+      Nerve.Suppressions,
       Nerve.Workflows
     ],
     exports: [SyncWorker]
@@ -24,6 +25,7 @@ defmodule Nerve.Inbox do
     LinkedIn,
     Prospects,
     Scoring,
+    Suppressions,
     Tenancy,
     Workflows
   }
@@ -33,41 +35,35 @@ defmodule Nerve.Inbox do
   alias Nerve.Tenancy.Tenant
 
   def sync_account(%Tenant{} = tenant, %LinkedInAccount{} = account) do
-    LinkedIn.with_locked_connection(tenant, account.id, fn current, assignment ->
-      with :ok <-
-             LinkedIn.dispatch_connection_status(
-               current,
-               assignment,
-               account.connection_version
-             ),
-           {:ok, storage_state} <- Jason.decode(current.session_state) do
-        request_sync(tenant, current, storage_state)
-      else
-        {:error, :linkedin_account_unavailable} ->
-          {:error, :linkedin_account_unavailable}
+    with {:ok, %{account: current, assignment: assignment}} <-
+           LinkedIn.connection_snapshot(tenant, account),
+         {:ok, proxy_url} <- LinkedIn.proxy_endpoint(tenant, current.id),
+         {:ok, storage_state} <- Jason.decode(current.session_state) do
+      request_sync(tenant, current, assignment, proxy_url, storage_state)
+    else
+      {:error, %Jason.DecodeError{}} ->
+        LinkedIn.require_reauth(tenant, account, "invalid_session_state")
+        {:error, {:reauth_required, "invalid_session_state"}}
 
-        {:error, %Jason.DecodeError{}} ->
-          LinkedIn.require_reauth(tenant, current, "invalid_session_state")
-          {:error, {:reauth_required, "invalid_session_state"}}
-
-        {:error, reason} ->
-          LinkedIn.pause_account(tenant, current, Atom.to_string(reason))
-          {:error, {:connection_not_verified, reason}}
-      end
-    end)
+      {:error, reason} ->
+        LinkedIn.pause_account(tenant, account, to_string(reason))
+        {:error, {:connection_not_verified, reason}}
+    end
   end
 
-  defp request_sync(tenant, account, storage_state) do
+  defp request_sync(tenant, account, assignment, proxy_url, storage_state) do
     case Client.sync_inbox(
            account.id,
-           account.proxy_url,
+           proxy_url,
            storage_state,
            account.locale,
            account.timezone,
-           account.connection_version
+           account.connection_version,
+           assignment.verified_egress_ip,
+           assignment.verified_fingerprint
          ) do
-      {:ok, %{"ok" => true, "messages" => messages, "storage_state" => refreshed}} ->
-        persist_sync(tenant, account, messages, refreshed)
+      {:ok, %{"ok" => true, "messages" => messages, "storage_state" => refreshed} = body} ->
+        persist_sync(tenant, account, messages, refreshed, body)
 
       {:ok, %{"reauth_required" => true, "session_health" => health}} ->
         LinkedIn.pause_account(tenant, account, "session_#{health}")
@@ -78,11 +74,22 @@ defmodule Nerve.Inbox do
     end
   end
 
-  defp persist_sync(tenant, account, messages, refreshed) do
-    case LinkedIn.persist_refreshed_session(tenant, account, refreshed) do
+  defp persist_sync(tenant, account, messages, refreshed, body) do
+    evidence = %{
+      "connection_version" => body["connection_version"],
+      "egress_ip" => body["egress_ip"],
+      "egress_timezone" => body["egress_timezone"],
+      "proxy_fingerprint" => body["proxy_fingerprint"]
+    }
+
+    case LinkedIn.refresh_verified_connection(tenant, account, refreshed, evidence) do
       {:ok, updated_account} ->
         results = Enum.map(messages, &route_message(tenant, updated_account, &1))
-        {:ok, results}
+
+        case Enum.filter(results, &match?({:error, _}, &1)) do
+          [] -> {:ok, results}
+          errors -> {:error, {:message_routing_failed, errors}}
+        end
 
       {:error, reason} ->
         LinkedIn.pause_account(tenant, account, "session_persistence_failed")
@@ -120,12 +127,27 @@ defmodule Nerve.Inbox do
 
       Scoring.score_warmth(tenant, prospect)
 
-      case Handoffs.evaluate_reply(tenant, stored.body) do
-        {:match, signal, decision} ->
-          Handoffs.trigger(tenant, conversation, stored, signal, decision)
+      case Suppressions.classify(stored.body) do
+        {:suppress, reason, phrase} ->
+          with {:ok, _suppression} <-
+                 Suppressions.suppress(tenant, prospect.id, %{
+                   reason: reason,
+                   source_message_id: stored.id,
+                   matched_phrase: phrase
+                 }),
+               :ok <- Workflows.halt_for_suppression(tenant, prospect.id),
+               {:ok, _event} <- append_suppression_event(tenant, campaign, prospect, reason) do
+            {:ok, :suppressed}
+          end
 
-        :no_match ->
-          {:ok, :no_handoff}
+        :continue ->
+          case Handoffs.evaluate_reply(tenant, stored.body) do
+            {:match, signal, decision} ->
+              Handoffs.trigger(tenant, conversation, stored, signal, decision)
+
+            :no_match ->
+              {:ok, :no_handoff}
+          end
       end
     else
       nil ->
@@ -172,5 +194,17 @@ defmodule Nerve.Inbox do
     tenant
     |> Campaigns.list_campaigns()
     |> Enum.find(&(&1.linkedin_account_id == account_id and &1.status == "active"))
+  end
+
+  defp append_suppression_event(tenant, campaign, prospect, reason) do
+    Events.append(%{
+      tenant: tenant,
+      prospect_ref: prospect.prospect_ref,
+      campaign_id: campaign.id,
+      event_type: "opt_out",
+      payload: %{"scope" => "all_automation", "reason" => reason},
+      fit_score: prospect.fit_score,
+      warmth_score: prospect.warmth_score
+    })
   end
 end

@@ -45,6 +45,7 @@ export interface ServerConfig {
   sessionPath?: RunActionDeps["sessionPath"];
   /** Test seam: override the SOURCING storageState path resolver (discovery). */
   sourcingSessionPath?: RunDiscoverDeps["sessionPath"];
+  authorizeMutation?: RunActionDeps["authorizeMutation"];
 }
 
 export function configFromEnv(overrides: Partial<ServerConfig> = {}): ServerConfig {
@@ -121,6 +122,7 @@ export function buildServer(config: ServerConfig) {
         const deps: RunActionDeps = {
           launcher: config.launcher,
           ...(config.sessionPath ? { sessionPath: config.sessionPath } : {}),
+          ...(config.authorizeMutation ? { authorizeMutation: config.authorizeMutation } : {}),
         };
         try {
           // runAction owns the lifecycle and classifies failures by outcome certainty.

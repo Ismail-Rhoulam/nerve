@@ -22,8 +22,31 @@ defmodule Nerve.Handoffs do
   def create_signal(%Tenant{} = tenant, attrs) do
     Tenancy.with_tenant(tenant, fn ->
       %Signal{}
-      |> Signal.changeset(Map.put(stringify(attrs), "tenant_id", tenant.id))
+      |> Signal.changeset(
+        attrs
+        |> stringify()
+        |> Map.put("tenant_id", tenant.id)
+        |> Map.put_new("signal_key", Ecto.UUID.generate())
+      )
       |> Repo.insert()
+    end)
+  end
+
+  def update_signal(%Tenant{} = tenant, signal_id, attrs) do
+    version_signal(tenant, signal_id, attrs, true)
+  end
+
+  def deactivate_signal(%Tenant{} = tenant, signal_id) do
+    version_signal(tenant, signal_id, %{}, false)
+  end
+
+  def list_signal_versions(%Tenant{} = tenant, signal_key) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.all(
+        from signal in Signal,
+          where: signal.signal_key == ^signal_key,
+          order_by: [desc: signal.version]
+      )
     end)
   end
 
@@ -31,6 +54,10 @@ defmodule Nerve.Handoffs do
     Tenancy.with_tenant(tenant, fn ->
       Repo.all(from s in Signal, where: s.active, order_by: [asc: s.name, desc: s.version])
     end)
+  end
+
+  def get_signal!(%Tenant{} = tenant, id) do
+    Tenancy.with_tenant(tenant, fn -> Repo.get!(Signal, id) end)
   end
 
   def evaluate_reply(%Tenant{} = tenant, body) when is_binary(body) do
@@ -190,6 +217,66 @@ defmodule Nerve.Handoffs do
     else
       _ -> :no_match
     end
+  end
+
+  defp version_signal(tenant, signal_id, attrs, active) do
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+
+      current =
+        Repo.one!(from signal in Signal, where: signal.id == ^signal_id, lock: "FOR UPDATE")
+
+      if not current.active, do: Repo.rollback(:signal_inactive)
+
+      current
+      |> Ecto.Changeset.change(active: false)
+      |> Repo.update!()
+
+      version_attrs =
+        current
+        |> Map.from_struct()
+        |> Map.take([
+          :name,
+          :description,
+          :examples,
+          :conditions,
+          :confidence_threshold,
+          :severity,
+          :assignee_user_id,
+          :notification_policy
+        ])
+        |> Map.merge(attrs |> stringify() |> atomize_signal_attrs())
+        |> Map.merge(%{
+          tenant_id: tenant.id,
+          signal_key: current.signal_key,
+          supersedes_id: current.id,
+          version: current.version + 1,
+          active: active
+        })
+
+      %Signal{}
+      |> Signal.changeset(version_attrs)
+      |> Repo.insert()
+      |> case do
+        {:ok, version} -> version
+        {:error, changeset} -> Repo.rollback(changeset)
+      end
+    end)
+    |> case do
+      {:ok, version} -> {:ok, version}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp atomize_signal_attrs(attrs) do
+    allowed =
+      ~w(name description examples conditions confidence_threshold severity assignee_user_id notification_policy)a
+
+    Map.new(attrs, fn {key, value} ->
+      atom_key = if is_atom(key), do: key, else: String.to_existing_atom(key)
+      {atom_key, value}
+    end)
+    |> Map.take(allowed)
   end
 
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)

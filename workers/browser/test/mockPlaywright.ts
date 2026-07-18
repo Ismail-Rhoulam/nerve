@@ -40,6 +40,10 @@ export interface MockOptions {
   authedVisible?: boolean;
   /** Whether action buttons/boxes are visible (drives "selector drift" failures). */
   controlsVisible?: boolean;
+  controlsEnabled?: boolean;
+  alreadyCompleted?: boolean;
+  postconditionVisible?: boolean;
+  postconditionFailures?: number;
   /** Simulate the browser losing confirmation after the Nth click was applied. */
   failAfterClickNumber?: number;
   refreshedState?: StorageState;
@@ -52,18 +56,25 @@ export interface MockOptions {
 class MockLocator implements LocatorLike {
   constructor(
     private readonly log: MockLog,
-    private readonly visible: boolean,
+    private readonly visible: boolean | (() => boolean),
     private readonly failAfterClickNumber: number,
     private readonly text: string | null = null,
+    private readonly enabled = true,
+    private readonly onClick?: () => void,
+    private readonly attribute?: (name: string) => string | null,
   ) {}
   first(): LocatorLike {
     return this;
   }
   async isVisible(): Promise<boolean> {
-    return this.visible;
+    return typeof this.visible === "function" ? this.visible() : this.visible;
+  }
+  async isEnabled(): Promise<boolean> {
+    return this.enabled;
   }
   async click(): Promise<void> {
     this.log.clicks += 1;
+    this.onClick?.();
     if (this.log.clicks === this.failAfterClickNumber) {
       throw new Error("simulated transport failure after click");
     }
@@ -87,18 +98,22 @@ class MockLocator implements LocatorLike {
   async textContent(): Promise<string | null> {
     return this.text;
   }
-  async getAttribute(_name: string): Promise<string | null> {
-    return null;
+  async getAttribute(name: string): Promise<string | null> {
+    return this.attribute?.(name) ?? null;
   }
 }
 
 class MockPage implements PageLike {
   private currentUrl: string;
+  private completed: boolean;
+  private remainingPostconditionFailures: number;
   constructor(
     private readonly log: MockLog,
     private readonly opts: Required<MockOptions>,
   ) {
     this.currentUrl = "about:blank";
+    this.completed = opts.alreadyCompleted;
+    this.remainingPostconditionFailures = opts.postconditionFailures;
   }
   async goto(url: string): Promise<unknown> {
     this.log.navigations.push(url);
@@ -114,8 +129,36 @@ class MockPage implements PageLike {
   async waitForTimeout(): Promise<void> {
     // Instant in tests — no real waiting.
   }
-  getByRole(_role: string, _opts?: { name?: string | RegExp }): LocatorLike {
-    return new MockLocator(this.log, this.opts.controlsVisible, this.opts.failAfterClickNumber);
+  getByRole(_role: string, roleOpts?: { name?: string | RegExp }): LocatorLike {
+    const key = selectorKey(roleOpts?.name);
+    const postcondition = ["unlike", "following", "pending"].includes(key);
+    const finalMutation = ["like", "follow", "send_invite", "post_comment", "send_message"].includes(key);
+
+    const visible = key === "connect"
+      ? () => this.opts.controlsVisible && !this.completed
+      : postcondition
+        ? () => this.postconditionVisible()
+        : this.opts.controlsVisible;
+
+    return new MockLocator(
+      this.log,
+      visible,
+      this.opts.failAfterClickNumber,
+      null,
+      this.opts.controlsEnabled,
+      finalMutation ? () => { this.completed = true; } : undefined,
+      key === "like"
+        ? (name) => name === "aria-pressed" && this.postconditionVisible() ? "true" : null
+        : undefined,
+    );
+  }
+  getByText(text: string): LocatorLike {
+    return new MockLocator(
+      this.log,
+      () => this.completed && this.postconditionVisible() && (this.opts.alreadyCompleted || this.log.typed.includes(text)),
+      this.opts.failAfterClickNumber,
+      text,
+    );
   }
   locator(_selector: string): LocatorLike {
     const egressBody = this.currentUrl.includes("ipapi.co")
@@ -133,6 +176,29 @@ class MockPage implements PageLike {
       egressBody,
     );
   }
+
+  private postconditionVisible(): boolean {
+    if (!this.completed || !this.opts.postconditionVisible) return false;
+    if (this.remainingPostconditionFailures > 0) {
+      this.remainingPostconditionFailures -= 1;
+      return false;
+    }
+    return true;
+  }
+}
+
+function selectorKey(name?: string | RegExp): string {
+  const source = name instanceof RegExp ? name.source : String(name ?? "");
+  if (source.includes("unlike")) return "unlike";
+  if (source.includes("following")) return "following";
+  if (source.includes("pending")) return "pending";
+  if (source.includes("react|like")) return "like";
+  if (source === "^follow$") return "follow";
+  if (source === "^connect$") return "connect";
+  if (source.includes("invitation|without a note")) return "send_invite";
+  if (source.includes("post|comment")) return "post_comment";
+  if (source === "^send$") return "send_message";
+  return "control";
 }
 
 class MockContext implements BrowserContextLike {
@@ -190,6 +256,10 @@ export function makeMockLauncher(options: MockOptions = {}): { launcher: Browser
     healthUrl: options.healthUrl ?? "https://www.linkedin.com/feed/",
     authedVisible: options.authedVisible ?? true,
     controlsVisible: options.controlsVisible ?? true,
+    controlsEnabled: options.controlsEnabled ?? true,
+    alreadyCompleted: options.alreadyCompleted ?? false,
+    postconditionVisible: options.postconditionVisible ?? true,
+    postconditionFailures: options.postconditionFailures ?? 0,
     failAfterClickNumber: options.failAfterClickNumber ?? -1,
     refreshedState: options.refreshedState ?? { cookies: [], origins: [] },
     identityUrl: options.identityUrl ?? "https://www.linkedin.com/in/test-account/",

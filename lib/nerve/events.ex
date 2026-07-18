@@ -6,10 +6,12 @@ defmodule Nerve.Events do
   the private `Writer`. Callers in other contexts can reach neither the schema nor
   the Writer (boundary), so "no PII in the Learning Plane" is a compile-time fact.
   """
-  use Boundary, deps: [Nerve, Nerve.Repo, Nerve.PIIGate, Nerve.Tenancy], exports: []
+  use Boundary,
+    deps: [Nerve, Nerve.Repo, Nerve.PIIGate, Nerve.Tenancy, Nerve.Notifications],
+    exports: []
 
   alias Nerve.Events.{Event, Writer}
-  alias Nerve.{Crypto, PIIGate}
+  alias Nerve.{Crypto, Notifications, PIIGate}
   alias Nerve.Tenancy.Tenant
 
   @typedoc """
@@ -57,6 +59,7 @@ defmodule Nerve.Events do
         })
 
       {:reject, reason} ->
+        notify_pii_rejection(Map.fetch!(attrs, :tenant), event_type, reason)
         {:error, {:pii_gate_reject, reason}}
     end
   end
@@ -86,4 +89,15 @@ defmodule Nerve.Events do
   defp stringify_keys(map) do
     Map.new(map, fn {k, v} -> {to_string(k), v} end)
   end
+
+  defp notify_pii_rejection(%Tenant{} = tenant, event_type, reason) do
+    Notifications.alert(
+      tenant,
+      "pii_gate_rejection",
+      %{event_type: event_type, reason: inspect(reason)},
+      "pii-gate:#{event_type}:#{:erlang.phash2(reason)}"
+    )
+  end
+
+  defp notify_pii_rejection(_tenant_id, _event_type, _reason), do: :ok
 end

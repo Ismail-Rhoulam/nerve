@@ -7,6 +7,7 @@ config :nerve,
   generators: [timestamp_type: :utc_datetime_usec, binary_id: true]
 
 config :nerve, :notification_email_adapter, Nerve.Notifications.LogEmailAdapter
+config :nerve, :browser_authorization_secret, "local-browser-authorization-secret"
 
 # --- Endpoint ---------------------------------------------------------------
 config :nerve, NerveWeb.Endpoint,
@@ -42,6 +43,7 @@ config :nerve, Oban,
       # for every timezone (.docs/05, oban-setup-cron-rate-limiting).
       crontab: [
         {"0 * * * *", Nerve.Scheduler.Jobs.ResetDailyCaps},
+        {"* * * * *", Nerve.Scheduler.Jobs.ReconcileReservations},
         {"*/15 * * * *", Nerve.Scoring.Jobs.RecomputeWarmth},
         {"*/5 * * * *", Nerve.Inbox.SyncWorker},
         # Daily, low-volume suspect discovery per active ICP (.docs/06 sourcing).

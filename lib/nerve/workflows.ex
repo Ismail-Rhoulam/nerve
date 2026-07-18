@@ -9,10 +9,11 @@ defmodule Nerve.Workflows do
       Nerve.Scoring,
       Nerve.Outreach,
       Nerve.BrowserOps,
-      Nerve.Scheduler,
       Nerve.LinkedIn,
       Nerve.Campaigns,
       Nerve.Conversations,
+      Nerve.Suppressions,
+      Nerve.Events,
       Nerve.LLM
     ],
     exports: [Supervisor, ActionWorker]
@@ -23,13 +24,14 @@ defmodule Nerve.Workflows do
     BrowserOps,
     Campaigns,
     Conversations,
+    Events,
     LinkedIn,
     LLM,
     Outreach,
     Prospects,
     Repo,
-    Scheduler,
     Scoring,
+    Suppressions,
     Tenancy
   }
 
@@ -50,7 +52,8 @@ defmodule Nerve.Workflows do
       ) do
     account = LinkedIn.get_account!(tenant, campaign.linkedin_account_id)
 
-    with :ok <- startable(account, prospect),
+    with :ok <- not_suppressed(tenant, prospect.id),
+         :ok <- startable(account, prospect),
          {:ok, conversation} <-
            Conversations.get_or_create(tenant, %{
              prospect_id: prospect.id,
@@ -78,20 +81,20 @@ defmodule Nerve.Workflows do
     :ok
   end
 
-  def enqueue_next(tenant_id, prospect_id, delay_seconds) do
+  def enqueue_next(tenant_id, prospect_id, campaign_id, delay_seconds) do
     tenant_id
-    |> next_job_changeset(prospect_id, delay_seconds)
+    |> next_job_changeset(prospect_id, campaign_id, delay_seconds)
     |> Oban.insert()
   end
 
   def get_state(%Tenant{} = tenant, prospect_id),
     do: Tenancy.with_tenant(tenant, fn -> Repo.get(State, prospect_id) end)
 
-  def run_step(%Tenant{} = tenant, %Prospect{} = prospect, %State{} = state) do
+  def run_step(%Tenant{} = tenant, %Prospect{} = prospect, %State{} = state, opts \\ []) do
     if state.owner_type == "human" or state.paused do
       {:cancel, "workflow is not automation-owned"}
     else
-      execute_plan(tenant, prospect, state, stage_plan(prospect, state))
+      execute_plan(tenant, prospect, state, stage_plan(prospect, state), opts)
     end
   end
 
@@ -153,11 +156,14 @@ defmodule Nerve.Workflows do
   end
 
   def resume_after_handoff(%Tenant{} = tenant, prospect_id) do
-    case get_state(tenant, prospect_id) do
-      nil ->
+    case {Suppressions.suppressed?(tenant, prospect_id), get_state(tenant, prospect_id)} do
+      {true, _state} ->
+        {:error, :prospect_suppressed}
+
+      {false, nil} ->
         {:error, :workflow_not_found}
 
-      state ->
+      {false, state} ->
         transition_and_schedule(
           tenant,
           state,
@@ -170,6 +176,27 @@ defmodule Nerve.Workflows do
           0
         )
     end
+  end
+
+  def halt_for_suppression(%Tenant{} = tenant, prospect_id) do
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.update_all(
+        from(state in State,
+          where: state.prospect_id == ^prospect_id and state.stage not in ^@terminal_stages
+        ),
+        set: [
+          stage: "frozen",
+          paused: true,
+          paused_reason: "prospect_suppressed",
+          next_action_at: nil,
+          updated_at: DateTime.utc_now()
+        ],
+        inc: [lock_version: 1]
+      )
+
+      delete_pending_jobs(prospect_id)
+      :ok
+    end)
   end
 
   def resolve_handoff!(tenant, prospect_id, "resume") do
@@ -266,7 +293,8 @@ defmodule Nerve.Workflows do
 
   defp apply_approval_transition(state, transition, tenant, prospect_id, insert_job) do
     with {:ok, _deleted_count} <- delete_pending_jobs(prospect_id),
-         {:ok, _job} <- insert_job.(next_job_changeset(tenant.id, prospect_id, 0)),
+         {:ok, _job} <-
+           insert_job.(next_job_changeset(tenant.id, prospect_id, state.campaign_id, 0)),
          {:ok, _state} <- maybe_mark_approval_resumed(state, transition) do
       :ok
     else
@@ -274,16 +302,29 @@ defmodule Nerve.Workflows do
     end
   end
 
-  defp execute_plan(tenant, prospect, state, {:action, action, next_stage}) do
+  defp execute_plan(tenant, prospect, state, {:action, action, next_stage}, opts) do
     account = LinkedIn.get_account!(tenant, state.linkedin_account_id)
     campaign = Campaigns.get_campaign!(tenant, state.campaign_id)
 
     with {:ok, params, intelligence_id} <-
            dispatch_params(tenant, campaign, prospect, state, action),
-         :ok <- Scheduler.reserve(tenant.id, account.id, action),
          {:ok, _result} <-
-           BrowserOps.dispatch(tenant, account, campaign, prospect, action, params,
-             idempotency_key: idempotency_key(state, action)
+           BrowserOps.dispatch(
+             tenant,
+             account,
+             campaign,
+             prospect,
+             action,
+             params,
+             dispatch_authorization_opts(
+               tenant,
+               account,
+               campaign,
+               prospect,
+               state,
+               action,
+               opts
+             )
            ) do
       after_action(tenant, prospect, state, action, next_stage, intelligence_id)
     else
@@ -352,21 +393,22 @@ defmodule Nerve.Workflows do
     end
   end
 
-  defp execute_plan(tenant, _prospect, state, {:wait, seconds}) do
+  defp execute_plan(tenant, _prospect, state, {:wait, seconds}, _opts) do
     schedule_state(tenant, state, seconds)
   end
 
-  defp execute_plan(tenant, prospect, state, {:outreach, campaign_id}) do
+  defp execute_plan(tenant, prospect, state, {:outreach, campaign_id}, opts) do
     campaign = Campaigns.get_campaign!(tenant, campaign_id)
 
-    case build_message(tenant, campaign, prospect) do
+    case build_message(tenant, campaign, prospect, "initial", 0) do
       {:ok, body} when campaign.automation_policy == "automatic" ->
         execute_plan(
           tenant,
           prospect,
           state,
-          {:action_with_params, :message, "done",
-           %{profile_url: prospect.linkedin_url, message_body: body}}
+          {:action_with_params, :message, "followup_wait",
+           %{profile_url: prospect.linkedin_url, message_body: body}},
+          opts
         )
 
       {:ok, body} ->
@@ -375,7 +417,8 @@ defmodule Nerve.Workflows do
 
         pause_state(tenant, state, %{
           paused_reason: "awaiting_message_approval",
-          pending_draft_id: draft.id
+          pending_draft_id: draft.id,
+          pending_kind: "initial"
         })
 
       {:error, reason} ->
@@ -383,14 +426,71 @@ defmodule Nerve.Workflows do
     end
   end
 
-  defp execute_plan(tenant, prospect, state, {:action_with_params, action, next_stage, params}) do
+  defp execute_plan(tenant, prospect, state, {:followup, campaign_id}, opts) do
+    campaign = Campaigns.get_campaign!(tenant, campaign_id)
+
+    if state.followup_count >= campaign.max_followups do
+      execute_plan(tenant, prospect, state, :done, opts)
+    else
+      followup_number = state.followup_count + 1
+
+      case build_message(tenant, campaign, prospect, "followup", followup_number) do
+        {:ok, body} when campaign.automation_policy == "automatic" ->
+          execute_plan(
+            tenant,
+            prospect,
+            %{state | pending_kind: "followup"},
+            {:action_with_params, :message, "followup_wait",
+             %{profile_url: prospect.linkedin_url, message_body: body}},
+            opts
+          )
+
+        {:ok, body} ->
+          with {:ok, draft} <-
+                 Outreach.create_draft(tenant, prospect, "message", body, %{
+                   generated_by: "llm",
+                   context_ref: "followup:#{followup_number}"
+                 }) do
+            pause_state(tenant, state, %{
+              paused_reason: "awaiting_message_approval",
+              pending_draft_id: draft.id,
+              pending_kind: "followup"
+            })
+          end
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  defp execute_plan(
+         tenant,
+         prospect,
+         state,
+         {:action_with_params, action, next_stage, params},
+         opts
+       ) do
     account = LinkedIn.get_account!(tenant, state.linkedin_account_id)
     campaign = Campaigns.get_campaign!(tenant, state.campaign_id)
 
-    with :ok <- Scheduler.reserve(tenant.id, account.id, action),
-         {:ok, _} <-
-           BrowserOps.dispatch(tenant, account, campaign, prospect, action, params,
-             idempotency_key: idempotency_key(state, action)
+    with {:ok, _} <-
+           BrowserOps.dispatch(
+             tenant,
+             account,
+             campaign,
+             prospect,
+             action,
+             params,
+             dispatch_authorization_opts(
+               tenant,
+               account,
+               campaign,
+               prospect,
+               state,
+               action,
+               opts
+             )
            ) do
       after_action(tenant, prospect, state, action, next_stage, nil)
     else
@@ -448,7 +548,7 @@ defmodule Nerve.Workflows do
     end
   end
 
-  defp execute_plan(tenant, _prospect, state, :done) do
+  defp execute_plan(tenant, _prospect, state, :done, _opts) do
     transition_result(transition_and_schedule(tenant, state, %{stage: "done"}, nil))
   end
 
@@ -465,8 +565,12 @@ defmodule Nerve.Workflows do
       else: {:wait, @warmth_recheck_seconds}
   end
 
-  defp stage_plan(_prospect, %State{stage: "outreach_send"}), do: {:action, :message, "done"}
-  defp stage_plan(_prospect, %State{stage: "followup_wait"}), do: :done
+  defp stage_plan(_prospect, %State{stage: "outreach_send"}),
+    do: {:action, :message, "followup_wait"}
+
+  defp stage_plan(_prospect, %State{stage: "followup_wait", campaign_id: campaign_id}),
+    do: {:followup, campaign_id}
+
   defp stage_plan(_prospect, _state), do: :done
 
   defp dispatch_params(_tenant, _campaign, prospect, _state, action)
@@ -504,7 +608,7 @@ defmodule Nerve.Workflows do
     |> Enum.find(&(&1.fact_type == "post" and is_binary(&1.source_url)))
   end
 
-  defp build_message(tenant, campaign, prospect) do
+  defp build_message(tenant, campaign, prospect, message_kind, followup_number) do
     intelligence =
       tenant
       |> Prospects.list_intelligence(prospect)
@@ -527,7 +631,9 @@ defmodule Nerve.Workflows do
       intelligence: intelligence,
       offer: campaign.offer,
       voice: campaign.voice,
-      cta: campaign.cta
+      cta: campaign.cta,
+      message_kind: message_kind,
+      followup_number: followup_number
     }
 
     LLM.draft_message(dossier, campaign_opts(campaign))
@@ -544,24 +650,65 @@ defmodule Nerve.Workflows do
       })
     end
 
+    {next_stage, followup_count, delay_seconds} =
+      message_transition(tenant, state, action, next_stage)
+
     attrs = %{
       stage: next_stage,
       action_generation: state.action_generation + 1,
       attempts: 0,
-      target_intelligence_id: intelligence_id
+      target_intelligence_id: intelligence_id,
+      followup_count: followup_count,
+      pending_draft_id: if(action == :message, do: nil, else: state.pending_draft_id),
+      pending_kind: if(action == :message, do: nil, else: state.pending_kind)
     }
+
+    maybe_mark_draft_dispatched(tenant, state, action)
+    maybe_emit_followup(tenant, prospect, state, action, followup_count)
 
     result =
       if next_stage in @terminal_stages do
         transition_and_schedule(tenant, state, attrs, nil)
       else
-        seconds = cadence_seconds()
-
-        transition_and_schedule(tenant, state, attrs, seconds)
+        transition_and_schedule(tenant, state, attrs, delay_seconds)
       end
 
     transition_result(result)
   end
+
+  defp message_transition(tenant, state, :message, _next_stage) do
+    campaign = Campaigns.get_campaign!(tenant, state.campaign_id)
+    is_followup = state.pending_kind == "followup"
+    count = state.followup_count + if(is_followup, do: 1, else: 0)
+    stage = if count >= campaign.max_followups, do: "done", else: "followup_wait"
+    {stage, count, campaign.followup_interval_days * 86_400}
+  end
+
+  defp message_transition(_tenant, state, _action, next_stage),
+    do: {next_stage, state.followup_count, cadence_seconds()}
+
+  defp maybe_mark_draft_dispatched(_tenant, %{pending_draft_id: nil}, :message), do: :ok
+
+  defp maybe_mark_draft_dispatched(tenant, state, :message) do
+    state.pending_draft_id
+    |> then(&Outreach.get_draft!(tenant, &1))
+    |> then(&Outreach.mark_dispatched(tenant, &1))
+  end
+
+  defp maybe_mark_draft_dispatched(_tenant, _state, _action), do: :ok
+
+  defp maybe_emit_followup(tenant, prospect, %{pending_kind: "followup"}, :message, count) do
+    Events.append(%{
+      tenant: tenant,
+      prospect_ref: prospect.prospect_ref,
+      event_type: "followup_sent",
+      payload: %{"followup_number" => Integer.to_string(count)},
+      fit_score: prospect.fit_score,
+      warmth_score: prospect.warmth_score
+    })
+  end
+
+  defp maybe_emit_followup(_tenant, _prospect, _state, _action, _count), do: :ok
 
   defp ensure_state(tenant, campaign, conversation, prospect) do
     Tenancy.with_tenant(tenant, fn ->
@@ -603,8 +750,8 @@ defmodule Nerve.Workflows do
     Oban.delete_all_jobs(query)
   end
 
-  defp next_job_changeset(tenant_id, prospect_id, delay_seconds) do
-    %{prospect_id: prospect_id, tenant_id: tenant_id}
+  defp next_job_changeset(tenant_id, prospect_id, campaign_id, delay_seconds) do
+    %{prospect_id: prospect_id, tenant_id: tenant_id, campaign_id: campaign_id}
     |> ActionWorker.new(
       scheduled_at: DateTime.add(DateTime.utc_now(), delay_seconds, :second),
       unique: [
@@ -675,7 +822,8 @@ defmodule Nerve.Workflows do
   defp maybe_insert_next_job(_insert_job, _tenant_id, _prospect_id, nil), do: {:ok, nil}
 
   defp maybe_insert_next_job(insert_job, tenant_id, prospect_id, delay_seconds) do
-    insert_job.(next_job_changeset(tenant_id, prospect_id, delay_seconds))
+    state = Repo.get!(State, prospect_id)
+    insert_job.(next_job_changeset(tenant_id, prospect_id, state.campaign_id, delay_seconds))
   end
 
   defp pause_state(tenant, state, attrs) do
@@ -720,6 +868,40 @@ defmodule Nerve.Workflows do
     |> Base.url_encode64(padding: false)
   end
 
+  defp dispatch_authorization_opts(
+         tenant,
+         account,
+         campaign,
+         prospect,
+         state,
+         action,
+         opts
+       ) do
+    base = [
+      idempotency_key: idempotency_key(state, action),
+      workflow_lock_version: state.lock_version,
+      workflow_owner: state.owner_type,
+      workflow_stage: state.stage,
+      campaign_id: campaign.id,
+      linkedin_account_id: account.id,
+      campaign_version: campaign.authorization_version,
+      prospect_version: prospect.safety_version,
+      connection_version: account.connection_version,
+      execute_before: Keyword.get(opts, :execute_before)
+    ]
+
+    if action == :message and campaign.automation_policy != "automatic" do
+      draft = Outreach.get_draft!(tenant, state.pending_draft_id)
+
+      Keyword.merge(base,
+        approval_draft_id: draft.id,
+        approval_version: draft.authorization_version
+      )
+    else
+      base
+    end
+  end
+
   defp startable(account, prospect) do
     cond do
       account.status != "active" or account.health_status != "healthy" ->
@@ -731,6 +913,12 @@ defmodule Nerve.Workflows do
       true ->
         :ok
     end
+  end
+
+  defp not_suppressed(tenant, prospect_id) do
+    if Suppressions.suppressed?(tenant, prospect_id),
+      do: {:error, :prospect_suppressed},
+      else: :ok
   end
 
   defp cadence_seconds, do: Enum.random(@cadence_min_days..@cadence_max_days) * 86_400

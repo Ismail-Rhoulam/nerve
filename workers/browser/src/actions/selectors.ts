@@ -14,12 +14,15 @@ export const SELECTORS = {
 
   /** "Like / React" button on a post (accessible-name pattern). */
   likeButton: /^(react|like)\b/i,
+  unlikeButton: /^unlike$/i,
 
   /** "Follow" button on a profile/post. */
   followButton: /^follow$/i,
+  followingButton: /^following$/i,
 
   /** "Connect" button on a profile. */
   connectButton: /^connect$/i,
+  pendingInviteButton: /^(pending|invitation sent|withdraw)$/i,
 
   /** Comment composer textbox accessible name. */
   commentBox: /add a comment|comment|text editor for creating content/i,

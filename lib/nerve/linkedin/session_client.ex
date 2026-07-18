@@ -12,7 +12,7 @@ defmodule Nerve.LinkedIn.SessionClient do
     body = %{
       linkedin_account_id: account.id,
       storage_state: storage_state,
-      proxy_url: account.proxy_url,
+      proxy_url: assignment.proxy_url,
       expected_profile_url: account.profile_url,
       expected_proxy_fingerprint: assignment.verified_fingerprint,
       expected_egress_ip: assignment.verified_egress_ip,

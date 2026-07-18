@@ -37,6 +37,7 @@ defmodule Nerve.Prospects.Prospect do
     field :connection_sent_at, :utc_datetime_usec
     field :last_event_at, :utc_datetime_usec
     field :imported_at, :utc_datetime_usec
+    field :safety_version, :integer, default: 1
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -77,6 +78,7 @@ defmodule Nerve.Prospects.Prospect do
     |> validate_inclusion(:fit_band, @bands)
     |> validate_number(:fit_score, greater_than_or_equal_to: 0, less_than_or_equal_to: 100)
     |> validate_number(:warmth_score, greater_than_or_equal_to: 0, less_than_or_equal_to: 100)
+    |> optimistic_lock(:safety_version)
   end
 
   @doc false
@@ -84,5 +86,6 @@ defmodule Nerve.Prospects.Prospect do
     prospect
     |> cast(attrs, [:status, :connected, :connection_sent_at, :last_event_at])
     |> validate_inclusion(:status, @statuses)
+    |> optimistic_lock(:safety_version)
   end
 end

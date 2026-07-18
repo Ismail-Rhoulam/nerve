@@ -36,15 +36,15 @@ defmodule Nerve.Fixtures do
           name: "Test account #{System.unique_integer([:positive])}",
           profile_url: "https://www.linkedin.com/in/test-#{System.unique_integer([:positive])}/",
           session_state: ~s({"cookies":[],"origins":[]}),
-          proxy_url: "http://test-proxy.invalid:8000",
           timezone: tenant.timezone,
-          status: "active",
-          health_status: "healthy",
+          status: "paused",
+          health_status: "unknown",
           warmup_started_on: Date.add(Date.utc_today(), -35)
         })
       )
 
-    {:ok, account} = LinkedIn.update_connection(tenant, account, %{proxy_url: account.proxy_url})
+    {:ok, _assignment} = LinkedIn.provision_proxy(tenant, account.id, "managed_gateway")
+    account = LinkedIn.get_account!(tenant, account.id)
     hex = String.replace(account.id, "-", "")
 
     egress_ip =
@@ -69,6 +69,9 @@ defmodule Nerve.Fixtures do
         })
         |> Repo.update()
     end)
+
+    {:ok, account} =
+      LinkedIn.update_account(tenant, account, %{status: "active", health_status: "healthy"})
 
     account
   end

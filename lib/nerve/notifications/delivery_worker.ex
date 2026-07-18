@@ -5,7 +5,11 @@ defmodule Nerve.Notifications.DeliveryWorker do
   alias Nerve.{Notifications, Tenancy}
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"tenant_id" => tenant_id, "delivery_id" => delivery_id}}) do
+  def perform(%Oban.Job{
+        args: %{"tenant_id" => tenant_id, "delivery_id" => delivery_id},
+        attempt: attempt,
+        max_attempts: max_attempts
+      }) do
     tenant = %Tenancy.Tenant{id: tenant_id}
     delivery = Notifications.get_delivery!(tenant, delivery_id)
 
@@ -13,7 +17,7 @@ defmodule Nerve.Notifications.DeliveryWorker do
       :ok
     else
       adapter = Application.fetch_env!(:nerve, :notification_email_adapter)
-      payload = %{handoff_case_id: delivery.handoff_case_id}
+      payload = Map.merge(delivery.payload || %{}, %{"kind" => delivery.kind})
 
       case adapter.deliver(delivery.recipient_address, payload) do
         :ok ->
@@ -21,7 +25,12 @@ defmodule Nerve.Notifications.DeliveryWorker do
           :ok
 
         {:error, reason} ->
-          {:ok, _delivery} = Notifications.mark_failed(tenant, delivery, reason)
+          if attempt >= max_attempts do
+            {:ok, _delivery} = Notifications.mark_escalated(tenant, delivery, reason)
+          else
+            {:ok, _delivery} = Notifications.mark_failed(tenant, delivery, reason)
+          end
+
           {:error, reason}
       end
     end

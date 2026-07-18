@@ -23,7 +23,7 @@ defmodule NerveWeb.HandoffsLiveTest do
         }
       })
 
-    assert html =~ "Handoff signal activated."
+    assert html =~ "Handoff signal version saved."
     assert html =~ "Meeting requested"
 
     [signal] = Handoffs.list_active_signals(ctx.tenant)

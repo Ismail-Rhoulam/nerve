@@ -46,19 +46,17 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
       render_submit(view, "save_connection", %{
         "_id" => account.id,
         "connection" => %{
-          "proxy_url" => "http://operator:secret@proxy.example:8000",
           "session_state" => ~s({"cookies":[],"origins":[]}),
           "timezone" => "Africa/Casablanca"
         }
       })
 
     assert html =~ "Connection material saved"
-    assert html =~ "http://***:***@proxy.example:8000"
-    refute html =~ "operator:secret"
+    refute html =~ "proxy.example"
     refute html =~ ~s({"cookies":[],"origins":[]})
 
     updated = LinkedIn.get_account!(ctx.tenant, account.id)
-    assert updated.proxy_url == "http://operator:secret@proxy.example:8000"
+    assert is_nil(updated.proxy_url)
     assert updated.session_state == ~s({"cookies":[],"origins":[]})
     assert updated.status == "paused"
     assert updated.pause_reason == "connection_material_changed"
@@ -95,7 +93,6 @@ defmodule NerveWeb.LinkedInAccountsLiveTest do
   test "every material connection edit pauses an active account", ctx do
     fields = [
       {"profile_url", "https://www.linkedin.com/in/changed-profile/"},
-      {"proxy_url", "http://changed.proxy.invalid:9000"},
       {"session_state", ~s({"cookies":[{"name":"li_at"}],"origins":[]})},
       {"locale", "fr-FR"},
       {"timezone", "Europe/Paris"}
