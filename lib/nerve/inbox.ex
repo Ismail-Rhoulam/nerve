@@ -173,10 +173,8 @@ defmodule Nerve.Inbox do
     else
       with result <- effect.(),
            :ok <- normalize_effect(result),
-           :ok <- run_boundary_hook(opts, String.to_existing_atom(target_state)),
-           {:ok, updated} <-
-             Conversations.advance_message_processing(tenant, message.id, target_state) do
-        {:ok, updated}
+           :ok <- run_boundary_hook(opts, String.to_existing_atom(target_state)) do
+        Conversations.advance_message_processing(tenant, message.id, target_state)
       end
     end
   end

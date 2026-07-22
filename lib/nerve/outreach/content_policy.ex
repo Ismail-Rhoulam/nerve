@@ -140,7 +140,7 @@ defmodule Nerve.Outreach.ContentPolicy do
 
   defp supported_claims(body, evidence) do
     body_numbers = Regex.scan(~r/\b\d+(?:[.,]\d+)?%?\b/u, body) |> List.flatten() |> MapSet.new()
-    corpus = evidence |> Enum.map(& &1.corpus) |> Enum.join(" ")
+    corpus = Enum.map_join(evidence, " ", & &1.corpus)
     unsupported_numbers = Enum.reject(body_numbers, &String.contains?(corpus, &1))
 
     unsupported_assertion? =

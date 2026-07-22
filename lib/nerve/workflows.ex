@@ -717,9 +717,8 @@ defmodule Nerve.Workflows do
            :ok <-
              normalize_local_effect(
                maybe_emit_followup(tenant, prospect, state, action, followup_count)
-             ),
-           :ok <- run_local_transition_hook(opts, :before_workflow_update) do
-        :ok
+             ) do
+        run_local_transition_hook(opts, :before_workflow_update)
       end
     end
 
@@ -827,7 +826,8 @@ defmodule Nerve.Workflows do
     attrs = %{
       pending_draft_id: draft.id,
       pending_kind: pending_kind,
-      followup_delay_days: randomized_followup_days(campaign.followup_interval_days)
+      followup_delay_days:
+        state.followup_delay_days || randomized_followup_days(campaign.followup_interval_days)
     }
 
     if campaign.automation_policy == "review_required" do
