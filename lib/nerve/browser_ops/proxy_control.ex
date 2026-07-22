@@ -25,7 +25,8 @@ defmodule Nerve.LinkedIn.ProxyControl do
       with %ProxyAssignment{status: "active"} = assignment <-
              Repo.get(ProxyAssignment, linkedin_account_id),
            {:ok, provider} <- provider(assignment.provider_ref),
-           {:ok, endpoint} <- render_endpoint(provider, assignment.route_key, linkedin_account_id),
+           {:ok, endpoint} <-
+             render_endpoint(provider, assignment.route_key, linkedin_account_id),
            :ok <- current_assignment(assignment, provider, endpoint) do
         {:ok, endpoint}
       else
