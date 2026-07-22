@@ -48,3 +48,4 @@ sidecar/.pytest_cache/
 *.pem
 
 temp.md
+.DS_Store
