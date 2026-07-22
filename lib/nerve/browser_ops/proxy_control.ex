@@ -8,7 +8,7 @@ defmodule Nerve.LinkedIn.ProxyControl do
   alias Nerve.Tenancy.Tenant
 
   @type provider :: %{
-          endpoint: String.t(),
+          endpoint_template: String.t(),
           credential_version: pos_integer(),
           allow_private: boolean()
         }
@@ -25,8 +25,9 @@ defmodule Nerve.LinkedIn.ProxyControl do
       with %ProxyAssignment{status: "active"} = assignment <-
              Repo.get(ProxyAssignment, linkedin_account_id),
            {:ok, provider} <- provider(assignment.provider_ref),
-           :ok <- current_assignment(assignment, provider) do
-        {:ok, provider.endpoint}
+           {:ok, endpoint} <- render_endpoint(provider, assignment.route_key, linkedin_account_id),
+           :ok <- current_assignment(assignment, provider, endpoint) do
+        {:ok, endpoint}
       else
         nil -> {:error, :proxy_assignment_missing}
         %ProxyAssignment{} -> {:error, :proxy_assignment_inactive}
@@ -39,7 +40,9 @@ defmodule Nerve.LinkedIn.ProxyControl do
           {:ok, ProxyAssignment.t()} | {:error, term()}
   def provision(%Tenant{} = tenant, linkedin_account_id, provider_ref) do
     with {:ok, provider} <- provider(provider_ref),
-         :ok <- validate_endpoint(provider) do
+         route_key <- route_key(linkedin_account_id),
+         {:ok, endpoint} <- render_endpoint(provider, route_key, linkedin_account_id),
+         :ok <- validate_endpoint(endpoint, provider.allow_private) do
       Repo.transaction(fn ->
         Repo.set_tenant!(tenant.id)
 
@@ -57,7 +60,7 @@ defmodule Nerve.LinkedIn.ProxyControl do
               lock: "FOR UPDATE"
           )
 
-        changed? = assignment_changed?(current, provider_ref, provider)
+        changed? = assignment_changed?(current, provider_ref, provider, route_key, endpoint)
 
         if changed? do
           account
@@ -79,8 +82,9 @@ defmodule Nerve.LinkedIn.ProxyControl do
           |> ProxyAssignment.changeset(%{
             tenant_id: tenant.id,
             linkedin_account_id: linkedin_account_id,
-            proxy_url: provider.endpoint,
+            proxy_url: endpoint,
             provider_ref: provider_ref,
+            route_key: route_key,
             credential_version: provider.credential_version,
             status: "active",
             verified_egress_ip: if(changed?, do: nil, else: assignment.verified_egress_ip),
@@ -128,19 +132,20 @@ defmodule Nerve.LinkedIn.ProxyControl do
     :ok
   end
 
-  defp current_assignment(assignment, provider) do
+  defp current_assignment(assignment, provider, endpoint) do
     if assignment.credential_version == provider.credential_version and
-         assignment.proxy_url == provider.endpoint,
+         assignment.proxy_url == endpoint,
        do: :ok,
        else: {:error, :proxy_credentials_rotated}
   end
 
-  defp assignment_changed?(nil, _provider_ref, _provider), do: true
+  defp assignment_changed?(nil, _provider_ref, _provider, _route_key, _endpoint), do: true
 
-  defp assignment_changed?(assignment, provider_ref, provider) do
+  defp assignment_changed?(assignment, provider_ref, provider, route_key, endpoint) do
     assignment.provider_ref != provider_ref or
       assignment.credential_version != provider.credential_version or
-      assignment.proxy_url != provider.endpoint
+      assignment.route_key != route_key or
+      assignment.proxy_url != endpoint
   end
 
   defp provider(provider_ref) when is_binary(provider_ref) do
@@ -157,38 +162,53 @@ defmodule Nerve.LinkedIn.ProxyControl do
       Application.get_env(:nerve, __MODULE__, [])
       |> Keyword.get(:providers, %{})
 
-    if map_size(configured) > 0 do
-      configured
-    else
-      endpoint = Application.fetch_env!(:nerve, :seams)[:proxy_gateway_url]
-
-      %{
-        "managed_gateway" => %{
-          endpoint: endpoint,
-          credential_version: 1,
-          allow_private: true
-        }
-      }
-    end
+    if map_size(configured) > 0,
+      do: configured,
+      else: raise("proxy provider configuration is required")
   end
 
   defp normalize_provider(provider) when is_list(provider), do: Map.new(provider)
   defp normalize_provider(provider) when is_map(provider), do: provider
 
-  defp validate_endpoint(provider) do
-    endpoint = provider.endpoint
-
+  defp validate_endpoint(endpoint, allow_private) do
     case URI.parse(endpoint) do
       %URI{scheme: scheme, host: host, port: port}
       when scheme in ["http", "https", "socks5"] and is_binary(host) and
              is_integer(port) and port > 0 and port < 65_536 ->
-        if private_destination?(host) and not provider.allow_private,
+        if private_destination?(host) and not allow_private,
           do: {:error, :unsafe_proxy_destination},
           else: :ok
 
       _ ->
         {:error, :invalid_proxy_provider_endpoint}
     end
+  end
+
+  defp render_endpoint(provider, route_key, account_id) do
+    template = provider.endpoint_template
+
+    if is_binary(template) and String.contains?(template, "{account_id}") and
+         String.contains?(template, "{route_key}") do
+      endpoint =
+        template
+        |> String.replace("{account_id}", account_id)
+        |> String.replace("{route_key}", route_key)
+
+      {:ok, endpoint}
+    else
+      {:error, :invalid_proxy_provider_template}
+    end
+  end
+
+  defp route_key(account_id) do
+    :crypto.mac(:hmac, :sha256, proxy_route_secret(), account_id)
+    |> Base.url_encode64(padding: false)
+    |> binary_part(0, 24)
+  end
+
+  defp proxy_route_secret do
+    Application.fetch_env!(:nerve, __MODULE__)
+    |> Keyword.fetch!(:route_secret)
   end
 
   defp private_destination?(host) do

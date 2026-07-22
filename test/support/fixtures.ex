@@ -146,4 +146,28 @@ defmodule Nerve.Fixtures do
 
     prospect
   end
+
+  def intelligence_fixture(tenant, prospect, attrs \\ %{}) do
+    now = DateTime.utc_now()
+
+    {:ok, intelligence} =
+      Prospects.add_intelligence(
+        tenant,
+        prospect,
+        Enum.into(attrs, %{
+          fact_type: "post",
+          fact_data: %{
+            "content" => "We are improving our revenue operations workflow.",
+            "author_profile_url" => prospect.linkedin_url
+          },
+          source_type: "linkedin_post",
+          source_url:
+            "https://www.linkedin.com/feed/update/urn:li:activity:#{System.unique_integer([:positive])}/",
+          captured_at: now,
+          fresh_until: DateTime.add(now, 30, :day)
+        })
+      )
+
+    intelligence
+  end
 end

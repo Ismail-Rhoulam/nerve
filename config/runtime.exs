@@ -59,6 +59,23 @@ end
 if config_env() == :prod do
   email_delivery_url = System.fetch_env!("EMAIL_DELIVERY_URL")
   email_delivery_token = System.fetch_env!("EMAIL_DELIVERY_TOKEN")
+  proxy_provider_url_template = System.fetch_env!("PROXY_PROVIDER_URL_TEMPLATE")
+  proxy_route_secret = System.fetch_env!("PROXY_ROUTE_SECRET")
+
+  unless String.contains?(proxy_provider_url_template, "{account_id}") and
+           String.contains?(proxy_provider_url_template, "{route_key}") do
+    raise "PROXY_PROVIDER_URL_TEMPLATE must contain {account_id} and {route_key}"
+  end
+
+  config :nerve, Nerve.LinkedIn.ProxyControl,
+    route_secret: proxy_route_secret,
+    providers: %{
+      "managed_gateway" => %{
+        endpoint_template: proxy_provider_url_template,
+        credential_version: String.to_integer(System.get_env("PROXY_CREDENTIAL_VERSION") || "1"),
+        allow_private: false
+      }
+    }
 
   config :nerve, :notification_email_adapter, Nerve.Notifications.HTTPEmailAdapter
 
@@ -103,11 +120,9 @@ if config_env() == :prod do
     scoring_url: System.get_env("SCORING_URL") || "http://127.0.0.1:8001",
     pii_gate_url: System.get_env("PII_GATE_URL") || "http://127.0.0.1:8001",
     browser_pool_url: System.get_env("BROWSER_POOL_URL") || "http://127.0.0.1:8002",
-    proxy_gateway_url: System.get_env("PROXY_GATEWAY_URL") || "http://127.0.0.1:8003",
     # Discovery egresses through a SEPARATE rotating-residential proxy, never the
-    # per-user warming IP (.docs/06). Falls back to the gateway if unset.
-    sourcing_proxy_url:
-      System.get_env("SOURCING_PROXY_URL") || System.get_env("PROXY_GATEWAY_URL")
+    # per-user warming IP (.docs/06). It has its own required credential.
+    sourcing_proxy_url: System.fetch_env!("SOURCING_PROXY_URL")
 
   # LLM API — the one external software dependency. Two pipelines, two models
   # (cheap for comments, expensive for messages — .docs/06 cost discipline).

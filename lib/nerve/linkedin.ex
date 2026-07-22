@@ -234,6 +234,118 @@ defmodule Nerve.LinkedIn do
     end)
   end
 
+  @doc """
+  Performs the real proxy/session acceptance check repeatedly for at least two
+  accounts. The returned evidence contains only hashes, never proxy credentials,
+  session state, profile URLs, or raw egress IPs.
+  """
+  def verify_pilot_egress(%Tenant{} = tenant, account_ids, rounds \\ 2)
+      when is_list(account_ids) and is_integer(rounds) do
+    account_ids = Enum.uniq(account_ids)
+
+    cond do
+      length(account_ids) < 2 ->
+        {:error, :at_least_two_accounts_required}
+
+      rounds < 2 ->
+        {:error, :at_least_two_rounds_required}
+
+      true ->
+        with {:ok, samples} <- collect_pilot_samples(tenant, account_ids, rounds),
+             :ok <- stable_pilot_samples(samples),
+             :ok <- distinct_pilot_egress(samples, account_ids) do
+          {:ok,
+           %{
+             rounds: rounds,
+             accounts:
+               Enum.map(account_ids, fn account_id ->
+                 account_samples = Map.fetch!(samples, account_id)
+                 first = hd(account_samples)
+
+                 %{
+                   account_ref: safe_ref(account_id),
+                   egress_ref: safe_ref(first.egress_ip),
+                   fingerprint_ref: safe_ref(first.fingerprint),
+                   verified_connection_version: first.connection_version
+                 }
+               end)
+           }}
+        end
+    end
+  end
+
+  defp collect_pilot_samples(tenant, account_ids, rounds) do
+    Enum.reduce_while(1..rounds, {:ok, %{}}, fn _round, {:ok, samples} ->
+      Enum.reduce_while(account_ids, {:ok, samples}, fn account_id, {:ok, acc} ->
+        account = get_account!(tenant, account_id)
+
+        case validate_account(tenant, account) do
+          {:ok, %{status: "active", health_status: "healthy"} = validated} ->
+            assignment = proxy_assignment(tenant, validated)
+
+            if complete_pilot_sample?(assignment) do
+              sample = %{
+                egress_ip: assignment.verified_egress_ip,
+                fingerprint: assignment.verified_fingerprint,
+                connection_version: assignment.verified_connection_version
+              }
+
+              {:cont, {:ok, Map.update(acc, account_id, [sample], &[sample | &1])}}
+            else
+              {:halt, {:error, {:incomplete_proxy_evidence, safe_ref(account_id)}}}
+            end
+
+          {:ok, _paused} ->
+            {:halt, {:error, {:account_validation_failed, safe_ref(account_id)}}}
+
+          {:error, reason} ->
+            {:halt, {:error, {:account_validation_failed, safe_ref(account_id), reason}}}
+        end
+      end)
+      |> case do
+        {:ok, updated} -> {:cont, {:ok, updated}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp stable_pilot_samples(samples) do
+    stable? =
+      Enum.all?(samples, fn {_account_id, account_samples} ->
+        account_samples
+        |> Enum.map(&{&1.egress_ip, &1.fingerprint, &1.connection_version})
+        |> Enum.uniq()
+        |> length() == 1
+      end)
+
+    if stable?, do: :ok, else: {:error, :proxy_route_not_stable}
+  end
+
+  defp distinct_pilot_egress(samples, account_ids) do
+    distinct_count =
+      samples
+      |> Enum.map(fn {_account_id, account_samples} -> hd(account_samples).egress_ip end)
+      |> Enum.uniq()
+      |> length()
+
+    if distinct_count == length(account_ids),
+      do: :ok,
+      else: {:error, :proxy_egress_not_dedicated}
+  end
+
+  defp complete_pilot_sample?(assignment) do
+    assignment && assignment.status == "active" &&
+      is_binary(assignment.verified_egress_ip) &&
+      is_binary(assignment.verified_fingerprint) &&
+      is_integer(assignment.verified_connection_version)
+  end
+
+  defp safe_ref(value) do
+    :crypto.hash(:sha256, value)
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 16)
+  end
+
   defp validate_browser_session(tenant, account, assignment) do
     with {:ok, result} <- SessionClient.validate(account, assignment),
          :ok <- verify_profile_result(account, result),

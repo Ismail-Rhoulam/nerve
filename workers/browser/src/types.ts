@@ -65,6 +65,10 @@ export const ParamsSchema = z
   .object({
     /** Canonical LinkedIn profile URL — used by profile_view, follow, connection_request. */
     profile_url: LinkedInProfileUrlSchema.optional(),
+    /** Authenticated actor whose newly-created content must be observed after mutation. */
+    actor_profile_url: LinkedInProfileUrlSchema.optional(),
+    /** Owner of the post targeted by a comment. Must match the rendered post author. */
+    target_owner_profile_url: LinkedInProfileUrlSchema.optional(),
     /** Canonical LinkedIn post/activity URL — used by like, comment. */
     post_url: z.string().url().optional(),
     /** Already-human-approved comment text. The worker only types it; never drafts. */
@@ -142,6 +146,10 @@ export interface ExternalEvidence {
   egress_timezone?: string;
   proxy_fingerprint?: string;
   connection_version?: number;
+  external_reference?: string;
+  verified_at?: string;
+  verification_scope?: string;
+  completion_kind?: string;
 }
 
 /** Success response: the action ran (or was simulated under dry_run). */

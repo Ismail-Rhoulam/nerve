@@ -235,13 +235,22 @@ defmodule Nerve.Scheduler.ActionCap do
           lock: "FOR UPDATE"
       )
 
-    weekly_decrement = if reservation.action_type == "connection_request", do: 1, else: 0
+    daily_count =
+      if counters.day == reservation.day,
+        do: max(0, counters.daily_count - 1),
+        else: counters.daily_count
+
+    weekly_count =
+      if counters.week_start == reservation.week_start and
+           reservation.action_type == "connection_request",
+         do: max(0, counters.weekly_conn_count - 1),
+         else: counters.weekly_conn_count
 
     with {:ok, _counters} <-
            counters
            |> Counters.changeset(%{
-             daily_count: max(0, counters.daily_count - 1),
-             weekly_conn_count: max(0, counters.weekly_conn_count - weekly_decrement)
+             daily_count: daily_count,
+             weekly_conn_count: weekly_count
            })
            |> Repo.update(),
          {:ok, _reservation} <-

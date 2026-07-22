@@ -17,7 +17,8 @@ defmodule Nerve.Outreach do
   alias Nerve.{Repo, Tenancy, Events, Prospects}
   alias Nerve.Tenancy.Tenant
   alias Nerve.Prospects.Prospect
-  alias Nerve.Outreach.Draft
+  alias Nerve.Outreach.{ContentPolicy, Draft}
+  alias Nerve.Prospects.Intelligence
 
   @buying_intent_terms ~w(price pricing cost budget demo trial call meeting calendar
     quote proposal timeline timing interested onboard contract buy purchase)
@@ -30,6 +31,8 @@ defmodule Nerve.Outreach do
   @spec create_draft(Tenant.t(), Prospect.t(), String.t(), String.t(), map()) ::
           {:ok, Draft.t()} | {:error, Ecto.Changeset.t()}
   def create_draft(%Tenant{} = tenant, %Prospect{} = prospect, kind, body, attrs \\ %{}) do
+    attrs = ensure_content_hash(kind, body, attrs)
+
     result =
       Tenancy.with_tenant(tenant, fn ->
         attrs
@@ -60,6 +63,29 @@ defmodule Nerve.Outreach do
     end
   end
 
+  @doc "Creates a draft whose claims and approval are bound to durable evidence provenance."
+  def create_structured_draft(
+        %Tenant{} = tenant,
+        %Prospect{} = prospect,
+        kind,
+        body,
+        evidence,
+        target_url,
+        attrs \\ %{}
+      ) do
+    target_owner_profile_url = if kind == "comment", do: prospect.linkedin_url
+
+    policy_attrs =
+      ContentPolicy.prepare(kind, body, evidence, target_url, target_owner_profile_url)
+
+    candidate =
+      struct(Draft, Map.merge(policy_attrs, %{kind: kind, body: body, prospect_id: prospect.id}))
+
+    with :ok <- ContentPolicy.validate(candidate, evidence) do
+      create_draft(tenant, prospect, kind, body, Map.merge(attrs, policy_attrs))
+    end
+  end
+
   @spec list_pending(Tenant.t()) :: [Draft.t()]
   def list_pending(%Tenant{} = tenant) do
     Tenancy.with_tenant(tenant, fn ->
@@ -82,10 +108,18 @@ defmodule Nerve.Outreach do
     result =
       Tenancy.with_tenant(tenant, fn ->
         draft = Repo.get!(Draft, id)
+        body = Map.get(attrs, :body) || Map.get(attrs, "body") || draft.body
+        policy_attrs = ContentPolicy.with_body(draft, body)
+        candidate = struct(draft, policy_attrs)
 
-        draft
-        |> Draft.approval_changeset(stringify(attrs), approver_id)
-        |> Repo.update()
+        with :ok <- validate_draft_record(candidate) do
+          draft
+          |> Draft.approval_changeset(
+            Map.merge(stringify(attrs), stringify(policy_attrs)),
+            approver_id
+          )
+          |> Repo.update()
+        end
       end)
 
     with {:ok, draft} <- result do
@@ -106,6 +140,38 @@ defmodule Nerve.Outreach do
     end
   end
 
+  @doc "Policy-authorizes an automatic campaign draft without fabricating a human approver."
+  def authorize_automatic(%Tenant{} = tenant, %Draft{} = draft) do
+    Tenancy.with_tenant(tenant, fn ->
+      with :ok <- validate_draft_record(draft) do
+        draft
+        |> Draft.approval_changeset(
+          %{
+            body: draft.body,
+            claims: draft.claims,
+            content_hash: draft.content_hash,
+            evidence_digest: draft.evidence_digest
+          },
+          nil
+        )
+        |> Repo.update()
+      end
+    end)
+  end
+
+  @doc "Re-runs deterministic provenance and approval-integrity checks before dispatch."
+  def validate_for_dispatch(%Tenant{} = tenant, %Draft{} = draft) do
+    Tenancy.with_tenant(tenant, fn ->
+      with :ok <- validate_draft_record(draft),
+           true <- ContentPolicy.approval_valid?(draft) || {:error, :approval_integrity_invalid},
+           true <- draft.status in ["approved", "dispatched"] || {:error, :draft_not_authorized} do
+        :ok
+      else
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
   @spec reject_draft(Tenant.t(), Ecto.UUID.t(), Ecto.UUID.t()) :: {:ok, Draft.t()}
   def reject_draft(%Tenant{} = tenant, id, approver_id) do
     {:ok, draft} =
@@ -124,25 +190,26 @@ defmodule Nerve.Outreach do
   """
   @spec mark_dispatched(Tenant.t(), Draft.t()) :: {:ok, Draft.t()} | {:error, Ecto.Changeset.t()}
   def mark_dispatched(%Tenant{} = tenant, %Draft{} = draft) do
-    result =
-      Tenancy.with_tenant(tenant, fn ->
-        draft |> Draft.dispatch_changeset() |> Repo.update()
-      end)
+    Repo.transaction(fn ->
+      Repo.set_tenant!(tenant.id)
+      current = Repo.get!(Draft, draft.id, lock: "FOR UPDATE")
 
-    with {:ok, dispatched} <- result do
-      prospect = Prospects.get!(tenant, draft.prospect_id)
-      event_type = if draft.kind == "comment", do: "comment_posted", else: "message_sent"
-
-      Events.append(%{
-        tenant: tenant,
-        prospect_ref: prospect.prospect_ref,
-        event_type: event_type,
-        payload: %{},
-        variant_id: draft.variant_id
-      })
-
-      {:ok, dispatched}
-    end
+      with {:ok, dispatched} <- current |> Draft.dispatch_changeset() |> Repo.update(),
+           prospect <- Repo.get!(Prospect, draft.prospect_id),
+           event_type <- if(draft.kind == "comment", do: "comment_posted", else: "message_sent"),
+           {:ok, _event} <-
+             Events.append(%{
+               tenant: tenant,
+               prospect_ref: prospect.prospect_ref,
+               event_type: event_type,
+               payload: %{},
+               variant_id: draft.variant_id
+             }) do
+        dispatched
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   @doc """
@@ -217,6 +284,26 @@ defmodule Nerve.Outreach do
 
   defp broadcast(%Tenant{} = tenant, message) do
     Phoenix.PubSub.broadcast(Nerve.PubSub, topic(tenant), message)
+  end
+
+  defp validate_draft_record(%Draft{} = draft) do
+    evidence =
+      Repo.all(
+        from intelligence in Intelligence,
+          where:
+            intelligence.prospect_id == ^draft.prospect_id and
+              intelligence.id in ^(draft.evidence_refs || [])
+      )
+
+    ContentPolicy.validate(draft, evidence)
+  end
+
+  defp ensure_content_hash(kind, body, attrs) do
+    if Map.has_key?(attrs, :content_hash) or Map.has_key?(attrs, "content_hash") do
+      attrs
+    else
+      Map.merge(attrs, ContentPolicy.prepare(kind, body, [], Map.get(attrs, :target_url)))
+    end
   end
 
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)

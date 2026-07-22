@@ -42,10 +42,18 @@ services:
       SCORING_URL: http://sidecar:8001
       PII_GATE_URL: http://sidecar:8001
       BROWSER_POOL_URL: http://browser:8002
+      # Provider adapter. The template MUST yield one stable credentialed route
+      # per LinkedIn account; no container-local 127.0.0.1 fallback is allowed.
+      PROXY_PROVIDER_URL_TEMPLATE: ${PROXY_PROVIDER_URL_TEMPLATE:?set PROXY_PROVIDER_URL_TEMPLATE}
+      PROXY_ROUTE_SECRET: ${PROXY_ROUTE_SECRET:?set PROXY_ROUTE_SECRET}
+      PROXY_CREDENTIAL_VERSION: ${PROXY_CREDENTIAL_VERSION:-1}
+      SOURCING_PROXY_URL: ${SOURCING_PROXY_URL:?set SOURCING_PROXY_URL}
       LLM_API_BASE: ${LLM_API_BASE:-https://api.anthropic.com}
       LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY}
       LLM_COMMENT_MODEL: ${LLM_COMMENT_MODEL:-claude-haiku-4-5}
       LLM_MESSAGE_MODEL: ${LLM_MESSAGE_MODEL:-claude-opus-4-8}
+      EMAIL_DELIVERY_URL: ${EMAIL_DELIVERY_URL:?set EMAIL_DELIVERY_URL}
+      EMAIL_DELIVERY_TOKEN: ${EMAIL_DELIVERY_TOKEN:?set EMAIL_DELIVERY_TOKEN}
     networks: [internal]
 
   sidecar:

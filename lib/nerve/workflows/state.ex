@@ -22,6 +22,8 @@ defmodule Nerve.Workflows.State do
     field :current_action_attempt_id, :binary_id
     field :target_intelligence_id, :binary_id
     field :followup_count, :integer, default: 0
+    field :followup_delay_days, :integer
+    field :followup_scheduled_at, :utc_datetime_usec
     field :pending_kind, :string
     field :lock_version, :integer, default: 1
     timestamps(type: :utc_datetime_usec)
@@ -46,6 +48,8 @@ defmodule Nerve.Workflows.State do
       :current_action_attempt_id,
       :target_intelligence_id,
       :followup_count,
+      :followup_delay_days,
+      :followup_scheduled_at,
       :pending_kind
     ])
     |> validate_required([
@@ -60,6 +64,7 @@ defmodule Nerve.Workflows.State do
     |> validate_inclusion(:stage, @stages)
     |> validate_inclusion(:owner_type, @owners)
     |> validate_number(:followup_count, greater_than_or_equal_to: 0)
+    |> validate_number(:followup_delay_days, greater_than_or_equal_to: 3)
     |> validate_inclusion(:pending_kind, ["initial", "followup"])
     |> optimistic_lock(:lock_version)
   end

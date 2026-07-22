@@ -10,7 +10,7 @@ defmodule Nerve.Scoring do
     exports: [Client]
 
   alias Nerve.Scoring.Client
-  alias Nerve.{Prospects, Events}
+  alias Nerve.{Prospects, Events, Repo}
   alias Nerve.Prospects.Prospect
   alias Nerve.Tenancy.Tenant
   alias Nerve.Targeting
@@ -91,28 +91,68 @@ defmodule Nerve.Scoring do
            Client.warmth(events, DateTime.utc_now(), prospect.connected, pending_days) do
       was_eligible = outreach_eligible?(prospect)
 
-      {:ok, updated} =
-        Prospects.apply_scores(tenant, prospect, %{
-          warmth_score: score,
-          last_event_at: DateTime.utc_now()
-        })
+      Repo.transaction(fn ->
+        Repo.set_tenant!(tenant.id)
 
-      eligible = both_thresholds_cross?(updated)
-
-      if eligible and not was_eligible do
-        Events.append(%{
-          tenant: tenant,
-          prospect_ref: prospect.prospect_ref,
-          event_type: "warmth_threshold_crossed",
-          payload: %{"warmth_eligible" => warmth_eligible, "priority" => priority},
-          fit_score: updated.fit_score,
-          warmth_score: score
-        })
-      end
-
-      {:ok, %{prospect: updated, eligible: eligible, priority: priority}}
+        with {:ok, updated} <-
+               Prospects.apply_scores(tenant, prospect, %{
+                 warmth_score: score,
+                 last_event_at: DateTime.utc_now()
+               }),
+             eligible <- both_thresholds_cross?(updated),
+             :ok <-
+               maybe_record_warmth_crossing(
+                 tenant,
+                 prospect,
+                 updated,
+                 score,
+                 warmth_eligible,
+                 priority,
+                 eligible,
+                 was_eligible
+               ) do
+          %{prospect: updated, eligible: eligible, priority: priority}
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
     end
   end
+
+  defp maybe_record_warmth_crossing(
+         tenant,
+         prospect,
+         updated,
+         score,
+         warmth_eligible,
+         priority,
+         true,
+         false
+       ) do
+    case Events.append(%{
+           tenant: tenant,
+           prospect_ref: prospect.prospect_ref,
+           event_type: "warmth_threshold_crossed",
+           payload: %{"warmth_eligible" => warmth_eligible, "priority" => priority},
+           fit_score: updated.fit_score,
+           warmth_score: score
+         }) do
+      {:ok, _event} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp maybe_record_warmth_crossing(
+         _tenant,
+         _prospect,
+         _updated,
+         _score,
+         _warmth_eligible,
+         _priority,
+         _eligible,
+         _was_eligible
+       ),
+       do: :ok
 
   @doc """
   THE core rule (.docs/04): outreach fires only when BOTH cross threshold —

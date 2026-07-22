@@ -2,7 +2,8 @@ defmodule Nerve.LinkedInTest do
   use Nerve.DataCase, async: false
 
   alias Nerve.LinkedIn
-  alias Nerve.LinkedIn.{ProxyAssignmentHistory, ProxyControl}
+  alias Nerve.LinkedIn.{LinkedInAccount, ProxyAssignmentHistory, ProxyControl}
+  alias Nerve.Notifications.Delivery
   alias Nerve.Tenancy
 
   setup do
@@ -164,6 +165,148 @@ defmodule Nerve.LinkedInTest do
     refute LinkedIn.proxy_assignment(tenant, reloaded).verified_egress_ip
   end
 
+  test "pilot verification proves two distinct routes remain stable across rounds", %{
+    tenant: tenant
+  } do
+    first = unverified_account(tenant, "pilot-first", "unused")
+    second = unverified_account(tenant, "pilot-second", "unused")
+
+    routes = %{
+      first.id => {first, "203.0.113.10", String.duplicate("a", 64)},
+      second.id => {second, "203.0.113.11", String.duplicate("b", 64)}
+    }
+
+    Req.Test.stub(Nerve.LinkedIn.SessionClient, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      request = Jason.decode!(body)
+      {account, ip, fingerprint} = Map.fetch!(routes, request["linkedin_account_id"])
+
+      Req.Test.json(conn, %{
+        "ok" => true,
+        "session_health" => "ok",
+        "authenticated_profile_url" => account.profile_url,
+        "profile_identifier" => profile_identifier(account.profile_url),
+        "egress_ip" => ip,
+        "egress_timezone" => account.timezone,
+        "egress_country" => "MA",
+        "proxy_fingerprint" => fingerprint,
+        "connection_version" => account.connection_version,
+        "storage_state" => %{"cookies" => [], "origins" => []}
+      })
+    end)
+
+    assert {:ok, %{rounds: 2, accounts: evidence}} =
+             LinkedIn.verify_pilot_egress(tenant, [first.id, second.id], 2)
+
+    assert length(evidence) == 2
+    assert evidence |> Enum.map(& &1.egress_ref) |> Enum.uniq() |> length() == 2
+    refute Enum.any?(evidence, &Map.has_key?(&1, :egress_ip))
+  end
+
+  test "populated legacy proxy upgrade preserves evidence and fences the account", %{
+    tenant: tenant
+  } do
+    user = user_fixture(tenant, %{role: "admin"})
+
+    {:ok, account} =
+      LinkedIn.create_account(tenant, %{
+        name: "Legacy active account",
+        profile_url: "https://www.linkedin.com/in/legacy-proxy-account/",
+        session_state: ~s({"cookies":[],"origins":[]}),
+        timezone: "Etc/UTC",
+        status: "active",
+        health_status: "healthy"
+      })
+
+    legacy_url = "http://legacy-user:legacy-secret@proxy.example.com:8000"
+
+    Tenancy.with_tenant(tenant, fn ->
+      Repo.update_all(LinkedInAccount, set: [proxy_url: legacy_url])
+
+      Repo.query!("""
+      INSERT INTO proxy_assignments (
+        linkedin_account_id, tenant_id, proxy_url, provider_ref, credential_version,
+        status, request_count, inserted_at, updated_at
+      )
+      SELECT id, tenant_id, proxy_url, 'legacy_import', 1, 'failed', 0, now(), now()
+      FROM linkedin_accounts
+      WHERE proxy_url IS NOT NULL
+      ON CONFLICT (linkedin_account_id) DO UPDATE SET
+        proxy_url = EXCLUDED.proxy_url,
+        provider_ref = 'legacy_import',
+        credential_version = 1,
+        status = 'failed',
+        updated_at = now()
+      """)
+
+      Repo.query!("""
+      INSERT INTO proxy_assignment_history (
+        id, tenant_id, linkedin_account_id, provider_ref, credential_version,
+        status, inserted_at
+      )
+      SELECT gen_random_uuid(), tenant_id, id, 'legacy_import', 1, 'quarantined', now()
+      FROM linkedin_accounts
+      WHERE proxy_url IS NOT NULL
+      """)
+
+      Repo.query!("""
+      UPDATE linkedin_accounts
+      SET proxy_url = NULL,
+          status = 'paused',
+          health_status = 'unknown',
+          pause_reason = 'proxy_route_reprovision_required',
+          paused_at = now(),
+          connection_version = connection_version + 1,
+          updated_at = now()
+      WHERE proxy_url IS NOT NULL
+      """)
+
+      Repo.query!("""
+      INSERT INTO notification_deliveries (
+        id, tenant_id, recipient_user_id, channel, status, attempts, kind,
+        payload, idempotency_key, inserted_at, updated_at
+      )
+      SELECT gen_random_uuid(), account.tenant_id, users.id, 'in_app', 'pending', 0,
+             'proxy_route_reprovision_required',
+             jsonb_build_object('linkedin_account_id', account.id::text),
+             'proxy-migration:' || account.id::text || ':' || users.id::text,
+             now(), now()
+      FROM linkedin_accounts AS account
+      JOIN users ON users.tenant_id = account.tenant_id
+      WHERE account.pause_reason = 'proxy_route_reprovision_required'
+      ON CONFLICT DO NOTHING
+      """)
+    end)
+
+    upgraded = LinkedIn.get_account!(tenant, account.id)
+    assignment = LinkedIn.proxy_assignment(tenant, upgraded)
+
+    assert upgraded.status == "paused"
+    assert upgraded.health_status == "unknown"
+    assert upgraded.pause_reason == "proxy_route_reprovision_required"
+    assert upgraded.connection_version == account.connection_version + 1
+    assert assignment.provider_ref == "legacy_import"
+    assert assignment.status == "failed"
+    assert assignment.proxy_url == legacy_url
+    assert assignment.route_key == nil
+
+    Tenancy.with_tenant(tenant, fn ->
+      assert Repo.aggregate(ProxyAssignmentHistory, :count) == 1
+
+      assert Repo.exists?(
+               from delivery in Delivery,
+                 where:
+                   delivery.recipient_user_id == ^user.id and
+                     delivery.kind == "proxy_route_reprovision_required"
+             )
+
+      assert %{rows: [[nil]]} =
+               Repo.query!("SELECT proxy_url FROM linkedin_accounts WHERE id = $1", [
+                 Ecto.UUID.dump!(account.id)
+               ])
+    end)
+  end
+
   test "malformed browser validation responses never activate the account", %{tenant: tenant} do
     account = unverified_account(tenant, "strict", "http://strict:secret@proxy.example:8000")
 
@@ -196,9 +339,10 @@ defmodule Nerve.LinkedInTest do
     on_exit(fn -> restore_proxy_config(previous) end)
 
     Application.put_env(:nerve, ProxyControl,
+      route_secret: "unsafe-provider-test-secret",
       providers: %{
         "unsafe" => %{
-          endpoint: "http://169.254.169.254:80",
+          endpoint_template: "http://{account_id}:{route_key}@169.254.169.254:80",
           credential_version: 1,
           allow_private: false
         }
@@ -219,7 +363,9 @@ defmodule Nerve.LinkedInTest do
     configure_provider(1)
     assert {:ok, first} = LinkedIn.provision_proxy(tenant, account.id, "pilot_gateway")
     assert first.credential_version == 1
-    assert {:ok, "https://proxy.example.com:8443"} = LinkedIn.proxy_endpoint(tenant, account.id)
+    assert {:ok, first_endpoint} = LinkedIn.proxy_endpoint(tenant, account.id)
+    assert first_endpoint =~ "https://#{account.id}:"
+    assert first_endpoint =~ "@proxy.example.com:8443"
 
     configure_provider(2)
     assert {:error, :proxy_credentials_rotated} = LinkedIn.proxy_endpoint(tenant, account.id)
@@ -239,6 +385,33 @@ defmodule Nerve.LinkedInTest do
       end)
 
     assert history_count == 2
+  end
+
+  test "two accounts receive distinct deterministic and independently revocable proxy routes", %{
+    tenant: tenant
+  } do
+    previous = Application.get_env(:nerve, ProxyControl)
+    on_exit(fn -> restore_proxy_config(previous) end)
+    configure_provider(1)
+
+    {:ok, first_account} =
+      LinkedIn.create_account(tenant, %{name: "Proxy A", timezone: "Etc/UTC"})
+
+    {:ok, second_account} =
+      LinkedIn.create_account(tenant, %{name: "Proxy B", timezone: "Etc/UTC"})
+
+    assert {:ok, first_assignment} =
+             LinkedIn.provision_proxy(tenant, first_account.id, "pilot_gateway")
+
+    assert {:ok, second_assignment} =
+             LinkedIn.provision_proxy(tenant, second_account.id, "pilot_gateway")
+
+    assert first_assignment.route_key != second_assignment.route_key
+    assert first_assignment.proxy_url != second_assignment.proxy_url
+    assert {:ok, first_assignment.proxy_url} == LinkedIn.proxy_endpoint(tenant, first_account.id)
+
+    assert {:ok, second_assignment.proxy_url} ==
+             LinkedIn.proxy_endpoint(tenant, second_account.id)
   end
 
   defp unverified_account(tenant, suffix, _legacy_proxy_url) do
@@ -290,9 +463,10 @@ defmodule Nerve.LinkedInTest do
 
   defp configure_provider(version) do
     Application.put_env(:nerve, ProxyControl,
+      route_secret: "credential-rotation-test-secret",
       providers: %{
         "pilot_gateway" => %{
-          endpoint: "https://proxy.example.com:8443",
+          endpoint_template: "https://{account_id}:{route_key}@proxy.example.com:8443",
           credential_version: version,
           allow_private: false
         }

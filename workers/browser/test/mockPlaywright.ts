@@ -15,6 +15,7 @@ import type {
 } from "../src/session.js";
 import type { StorageState } from "../src/types.js";
 import { readFile } from "node:fs/promises";
+import { SELECTORS } from "../src/actions/selectors.js";
 
 export interface MockLog {
   clicks: number;
@@ -51,6 +52,12 @@ export interface MockOptions {
   egressIp?: string;
   egressTimezone?: string;
   egressCountry?: string;
+  actorProfileUrl?: string;
+  targetOwnerProfileUrl?: string;
+  threadParticipantProfileUrl?: string;
+  collisionBody?: string;
+  newEntityOwnerUrl?: string;
+  preexistingConnectionState?: "pending" | "connected";
 }
 
 class MockLocator implements LocatorLike {
@@ -62,6 +69,8 @@ class MockLocator implements LocatorLike {
     private readonly enabled = true,
     private readonly onClick?: () => void,
     private readonly attribute?: (name: string) => string | null,
+    private readonly children?: (selector: string) => LocatorLike,
+    private readonly items?: () => LocatorLike[],
   ) {}
   first(): LocatorLike {
     return this;
@@ -90,10 +99,10 @@ class MockLocator implements LocatorLike {
     return 0;
   }
   async all(): Promise<LocatorLike[]> {
-    return [];
+    return this.items?.() ?? [];
   }
-  locator(_selector: string): LocatorLike {
-    return this;
+  locator(selector: string): LocatorLike {
+    return this.children?.(selector) ?? this;
   }
   async textContent(): Promise<string | null> {
     return this.text;
@@ -106,6 +115,7 @@ class MockLocator implements LocatorLike {
 class MockPage implements PageLike {
   private currentUrl: string;
   private completed: boolean;
+  private mutationApplied = false;
   private remainingPostconditionFailures: number;
   constructor(
     private readonly log: MockLog,
@@ -136,6 +146,8 @@ class MockPage implements PageLike {
 
     const visible = key === "connect"
       ? () => this.opts.controlsVisible && !this.completed
+      : key === "pending"
+        ? () => (this.mutationApplied || this.opts.preexistingConnectionState === "pending") && this.postconditionVisible()
       : postcondition
         ? () => this.postconditionVisible()
         : this.opts.controlsVisible;
@@ -146,7 +158,10 @@ class MockPage implements PageLike {
       this.opts.failAfterClickNumber,
       null,
       this.opts.controlsEnabled,
-      finalMutation ? () => { this.completed = true; } : undefined,
+      finalMutation ? () => {
+        this.completed = true;
+        this.mutationApplied = true;
+      } : undefined,
       key === "like"
         ? (name) => name === "aria-pressed" && this.postconditionVisible() ? "true" : null
         : undefined,
@@ -161,6 +176,7 @@ class MockPage implements PageLike {
     );
   }
   locator(_selector: string): LocatorLike {
+    const selector = _selector;
     const egressBody = this.currentUrl.includes("ipapi.co")
       ? JSON.stringify({
           ip: this.opts.egressIp,
@@ -168,12 +184,113 @@ class MockPage implements PageLike {
           country_code: this.opts.egressCountry,
         })
       : null;
+    if (selector === SELECTORS.postRoot) return this.entityRoot("comment");
+    if (selector === SELECTORS.messageThread) return this.entityRoot("message");
     // The authed probe visibility is driven separately from action controls.
     return new MockLocator(
       this.log,
       this.opts.authedVisible,
       this.opts.failAfterClickNumber,
       egressBody,
+    );
+  }
+
+  private entityRoot(kind: "comment" | "message"): LocatorLike {
+    return new MockLocator(
+      this.log,
+      this.opts.controlsVisible,
+      this.opts.failAfterClickNumber,
+      null,
+      true,
+      undefined,
+      undefined,
+      (selector) => this.entityChild(kind, selector),
+    );
+  }
+
+  private entityChild(kind: "comment" | "message", selector: string): LocatorLike {
+    const ownerSelector = kind === "comment" ? SELECTORS.postOwnerLink : SELECTORS.messageParticipantLink;
+    if (selector === ownerSelector) {
+      const href = kind === "comment"
+        ? this.opts.targetOwnerProfileUrl
+        : this.opts.threadParticipantProfileUrl;
+      return this.profileLink(href);
+    }
+
+    const itemSelector = kind === "comment" ? SELECTORS.commentItem : SELECTORS.outboundMessageItem;
+    if (selector === itemSelector) {
+      return new MockLocator(
+        this.log,
+        true,
+        this.opts.failAfterClickNumber,
+        null,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        () => this.entityItems(kind),
+      );
+    }
+
+    return new MockLocator(this.log, false, this.opts.failAfterClickNumber);
+  }
+
+  private entityItems(kind: "comment" | "message"): LocatorLike[] {
+    const items: LocatorLike[] = [];
+    if (this.opts.collisionBody) {
+      items.push(this.entityItem(kind, "urn:li:old:1", this.opts.collisionBody, this.opts.actorProfileUrl));
+    }
+    if (this.completed && this.postconditionVisible()) {
+      const body = this.log.typed[this.log.typed.length - 1] ?? "";
+      items.push(this.entityItem(kind, "urn:li:new:1", body, this.opts.newEntityOwnerUrl));
+    }
+    return items;
+  }
+
+  private entityItem(kind: "comment" | "message", reference: string, body: string, actorUrl: string): LocatorLike {
+    const bodySelector = kind === "comment" ? SELECTORS.commentBody : SELECTORS.outboundMessageBody;
+    const actorSelector = kind === "comment" ? SELECTORS.commentActorLink : SELECTORS.outboundMessageActorLink;
+    return new MockLocator(
+      this.log,
+      true,
+      this.opts.failAfterClickNumber,
+      null,
+      true,
+      undefined,
+      (name) => name === "data-id" ? reference : null,
+      (selector) => {
+        if (selector === bodySelector) {
+          return new MockLocator(this.log, true, this.opts.failAfterClickNumber, body);
+        }
+        if (selector === actorSelector) return this.profileLink(actorUrl);
+        return new MockLocator(this.log, false, this.opts.failAfterClickNumber);
+      },
+    );
+  }
+
+  private profileLink(href: string): LocatorLike {
+    return new MockLocator(
+      this.log,
+      true,
+      this.opts.failAfterClickNumber,
+      null,
+      true,
+      undefined,
+      (name) => name === "href" ? href : null,
+      undefined,
+      () => [this.profileLinkLeaf(href)],
+    );
+  }
+
+  private profileLinkLeaf(href: string): LocatorLike {
+    return new MockLocator(
+      this.log,
+      true,
+      this.opts.failAfterClickNumber,
+      null,
+      true,
+      undefined,
+      (name) => name === "href" ? href : null,
     );
   }
 
@@ -266,6 +383,12 @@ export function makeMockLauncher(options: MockOptions = {}): { launcher: Browser
     egressIp: options.egressIp ?? "203.0.113.10",
     egressTimezone: options.egressTimezone ?? "UTC",
     egressCountry: options.egressCountry ?? "US",
+    actorProfileUrl: options.actorProfileUrl ?? "https://www.linkedin.com/in/test-account/",
+    targetOwnerProfileUrl: options.targetOwnerProfileUrl ?? "https://www.linkedin.com/in/jane/",
+    threadParticipantProfileUrl: options.threadParticipantProfileUrl ?? "https://www.linkedin.com/in/jane/",
+    collisionBody: options.collisionBody ?? "",
+    newEntityOwnerUrl: options.newEntityOwnerUrl ?? options.actorProfileUrl ?? "https://www.linkedin.com/in/test-account/",
+    preexistingConnectionState: options.preexistingConnectionState ?? "pending",
   };
   const log: MockLog = {
     clicks: 0,

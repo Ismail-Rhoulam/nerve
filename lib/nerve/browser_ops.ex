@@ -25,6 +25,7 @@ defmodule Nerve.BrowserOps do
     Events,
     LinkedIn,
     Notifications,
+    Outreach,
     Repo,
     Scheduler,
     Scoring,
@@ -73,6 +74,17 @@ defmodule Nerve.BrowserOps do
       after_worker: Keyword.get(opts, :after_worker, fn _result -> :ok end)
     }
 
+    case ActionAttempts.fetch_by_key(tenant, account.id, key) do
+      {:ok, %{outcome: "succeeded"}} ->
+        notify_safety(tenant, account, "duplicate_action_blocked", key)
+        {:ok, :already_succeeded}
+
+      _ ->
+        dispatch_current(tenant, account, campaign, prospect, action, params, opts, request, key)
+    end
+  end
+
+  defp dispatch_current(tenant, account, campaign, prospect, action, params, opts, request, key) do
     case reserve_dispatch(tenant, account, campaign, prospect, action, params, opts) do
       {:created, attempt} ->
         dispatch_reserved(tenant, attempt, request)
@@ -364,7 +376,7 @@ defmodule Nerve.BrowserOps do
              linkedin_account_id: account.id,
              action_attempt_id: attempt.id,
              idempotency_key: request.key,
-             params: stringify(request.params),
+             params: worker_params(action, request.params, account, prospect),
              proxy_url: proxy_url,
              storage_state: storage_state,
              locale: account.locale,
@@ -681,9 +693,9 @@ defmodule Nerve.BrowserOps do
           workflow.linkedin_account_id != linkedin_account_id ->
         {:error, :workflow_binding_changed}
 
-      (action == "message" and approval_draft_id) &&
+      (action in ["comment", "message"] and approval_draft_id) &&
           workflow.pending_draft_id != approval_draft_id ->
-        {:error, :message_approval_changed}
+        {:error, :content_approval_changed}
 
       true ->
         :ok
@@ -719,24 +731,28 @@ defmodule Nerve.BrowserOps do
   defp encode_uuid(<<_::128>> = binary), do: Ecto.UUID.load!(binary)
   defp encode_uuid(binary) when is_binary(binary), do: binary
 
-  defp approved_message(%Campaign{automation_policy: "automatic"}, _action, _opts), do: :ok
-  defp approved_message(_campaign, action, _opts) when action != "message", do: :ok
+  defp approved_message(_campaign, action, _opts) when action not in ["comment", "message"],
+    do: :ok
 
-  defp approved_message(_campaign, "message", opts) do
+  defp approved_message(_campaign, _action, opts) do
     case {Keyword.get(opts, :approval_draft_id), Keyword.get(opts, :approval_version)} do
       {id, version} when is_binary(id) and is_integer(version) ->
         case Repo.one(from draft in Draft, where: draft.id == ^id, lock: "FOR UPDATE") do
-          %Draft{status: "approved", authorization_version: ^version} -> :ok
-          _ -> {:error, :message_approval_invalid}
+          %Draft{status: "approved", authorization_version: ^version} = draft ->
+            Outreach.validate_for_dispatch(%Tenant{id: draft.tenant_id}, draft)
+
+          _ ->
+            {:error, :content_approval_invalid}
         end
 
       _ ->
-        {:error, :message_approval_required}
+        {:error, :content_approval_required}
     end
   end
 
-  defp approved_attempt(%Campaign{automation_policy: "automatic"}, _attempt), do: :ok
-  defp approved_attempt(_campaign, %{action_type: action}) when action != "message", do: :ok
+  defp approved_attempt(_campaign, %{action_type: action})
+       when action not in ["comment", "message"],
+       do: :ok
 
   defp approved_attempt(_campaign, attempt) do
     case Repo.one(
@@ -744,12 +760,12 @@ defmodule Nerve.BrowserOps do
              where: draft.id == ^attempt.approval_draft_id,
              lock: "FOR UPDATE"
          ) do
-      %Draft{status: "approved", authorization_version: version}
+      %Draft{status: "approved", authorization_version: version} = draft
       when version == attempt.approval_version ->
-        :ok
+        Outreach.validate_for_dispatch(%Tenant{id: draft.tenant_id}, draft)
 
       _ ->
-        {:error, :message_approval_invalid}
+        {:error, :content_approval_invalid}
     end
   end
 
@@ -800,6 +816,19 @@ defmodule Nerve.BrowserOps do
     params
     |> stringify()
     |> Map.drop(["message_body", "comment_body", "note"])
+  end
+
+  defp worker_params(action, params, account, prospect) do
+    params
+    |> stringify()
+    |> Map.put("actor_profile_url", account.profile_url)
+    |> then(fn prepared ->
+      if action == "comment" do
+        Map.put(prepared, "target_owner_profile_url", prospect.linkedin_url)
+      else
+        prepared
+      end
+    end)
   end
 
   defp stringify(map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)

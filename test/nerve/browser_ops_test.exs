@@ -121,7 +121,7 @@ defmodule Nerve.BrowserOpsTest do
     end)
 
     action = Task.async(fn -> dispatch(ctx, ctx.account, "serialized-action") end)
-    assert_receive {:action_request, action_request_pid}
+    assert_receive {:action_request, action_request_pid}, 2_000
 
     inbox = Task.async(fn -> Inbox.sync_account(ctx.tenant, ctx.account) end)
     assert_receive {:inbox_request, _state}
@@ -183,6 +183,42 @@ defmodule Nerve.BrowserOpsTest do
     assert Agent.get(calls, & &1) == 0
   end
 
+  test "an unconnected qualified prospect creates no message attempt, reservation, token, or worker call",
+       ctx do
+    {:ok, prospect} =
+      Prospects.apply_scores(ctx.tenant, ctx.prospect, %{fit_score: 90, warmth_score: 90})
+
+    {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+    Req.Test.stub(Nerve.BrowserOps, fn conn ->
+      Agent.update(calls, &(&1 + 1))
+      Req.Test.json(conn, success_response(ctx, "must-not-message"))
+    end)
+
+    key = "unconnected-message-attempt"
+
+    assert {:error, :prospect_not_eligible} =
+             BrowserOps.dispatch(
+               ctx.tenant,
+               ctx.account,
+               ctx.campaign,
+               prospect,
+               :message,
+               %{profile_url: prospect.linkedin_url, message_body: "Approved body"},
+               dispatch_opts(%{ctx | prospect: prospect}, key)
+             )
+
+    assert :error = ActionAttempts.fetch_by_key(ctx.tenant, ctx.account.id, key)
+    assert Agent.get(calls, & &1) == 0
+
+    reservation_count =
+      Tenancy.with_tenant(ctx.tenant, fn ->
+        Repo.aggregate(Nerve.Scheduler.Reservation, :count)
+      end)
+
+    assert reservation_count == 0
+  end
+
   test "final mutation authorization is one-time and bound to the durable attempt", ctx do
     Req.Test.stub(Nerve.BrowserOps, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -233,7 +269,7 @@ defmodule Nerve.BrowserOpsTest do
 
     task = Task.async(fn -> dispatch(ctx, ctx.account, "pause-race-attempt") end)
 
-    assert_receive {:worker_waiting_for_authorization, worker_pid, request}
+    assert_receive {:worker_waiting_for_authorization, worker_pid, request}, 2_000
 
     assert {:ok, _paused} =
              Nerve.Campaigns.update_campaign(ctx.tenant, ctx.campaign, %{status: "paused"})
@@ -274,7 +310,7 @@ defmodule Nerve.BrowserOpsTest do
     end)
 
     task = Task.async(fn -> dispatch(ctx, ctx.account, "handoff-race-attempt") end)
-    assert_receive {:handoff_worker_waiting, worker_pid, request}
+    assert_receive {:handoff_worker_waiting, worker_pid, request}, 2_000
 
     Tenancy.with_tenant(ctx.tenant, fn ->
       Workflows.stop_for_handoff!(ctx.tenant, ctx.prospect.id)

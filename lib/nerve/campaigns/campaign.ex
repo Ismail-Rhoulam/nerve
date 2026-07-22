@@ -44,7 +44,10 @@ defmodule Nerve.Campaigns.Campaign do
     |> validate_inclusion(:automation_policy, @automation_policies)
     |> validate_inclusion(:status, @statuses)
     |> validate_number(:max_followups, greater_than_or_equal_to: 0, less_than_or_equal_to: 5)
-    |> validate_number(:followup_interval_days, greater_than: 0, less_than_or_equal_to: 30)
+    |> validate_number(:followup_interval_days,
+      greater_than_or_equal_to: 3,
+      less_than_or_equal_to: 5
+    )
     |> optimistic_lock(:authorization_version)
     |> foreign_key_constraint(:linkedin_account_id,
       name: :campaigns_linkedin_account_tenant_fkey

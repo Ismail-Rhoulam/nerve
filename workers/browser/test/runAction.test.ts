@@ -144,6 +144,8 @@ describe("runAction — happy path", () => {
         params: {
           post_url: "https://www.linkedin.com/feed/update/urn:li:activity:2/",
           comment_body: "Great post, thanks for sharing.",
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
+          target_owner_profile_url: "https://www.linkedin.com/in/jane/",
         },
       }),
       deps(launcher),
@@ -163,6 +165,7 @@ describe("runAction — happy path", () => {
         params: {
           profile_url: "https://www.linkedin.com/in/jane/",
           message_body: approved,
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
         },
       }),
       deps(launcher),
@@ -187,6 +190,7 @@ describe("runAction — happy path", () => {
         params: {
           profile_url: "https://www.linkedin.com/in/jane/",
           message_body: "Approved draft text.",
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
         },
       }),
       deps(launcher),
@@ -288,7 +292,7 @@ describe("runAction — action failure", () => {
       deps(followed.launcher),
     );
 
-    const connected = makeMockLauncher({ alreadyCompleted: true });
+    const connected = makeMockLauncher({ alreadyCompleted: true, preexistingConnectionState: "connected" });
     const connectResult = await runAction(
       req({ action: "connection_request", params: { profile_url: "https://www.linkedin.com/in/x/" } }),
       deps(connected.launcher),
@@ -301,6 +305,7 @@ describe("runAction — action failure", () => {
     expect(connectResult).toMatchObject({
       ok: true,
       result: { sent: false, already_completed: true },
+      external_evidence: { completion_kind: "already_connected" },
     });
     expect(followed.log.clicks).toBe(0);
     expect(connected.log.clicks).toBe(0);
@@ -400,6 +405,7 @@ describe("runAction — action failure", () => {
         params: {
           profile_url: "https://www.linkedin.com/in/jane/",
           message_body: "Approved draft text.",
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
         },
       }),
       deps(launcher),
@@ -415,5 +421,97 @@ describe("runAction — action failure", () => {
       },
     });
     expect(log.clicks).toBe(3);
+  });
+
+  it("comment: ignores identical old text and proves a new actor-owned comment", async () => {
+    const body = "A deliberately repeated comment.";
+    const { launcher } = makeMockLauncher({ collisionBody: body });
+    const res = await runAction(
+      req({
+        action: "comment",
+        params: {
+          post_url: "https://www.linkedin.com/feed/update/urn:li:activity:2/",
+          comment_body: body,
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
+          target_owner_profile_url: "https://www.linkedin.com/in/jane/",
+        },
+      }),
+      deps(launcher),
+    );
+
+    expect(res).toMatchObject({
+      ok: true,
+      external_evidence: {
+        external_reference: "data-id:urn:li:new:1",
+        verification_scope: "actor+target_post+new_comment",
+        completion_kind: "created_by_attempt",
+      },
+    });
+  });
+
+  it("comment: fails safely before mutation when the post belongs to another profile", async () => {
+    const { launcher, log } = makeMockLauncher({
+      targetOwnerProfileUrl: "https://www.linkedin.com/in/not-jane/",
+    });
+    const res = await runAction(
+      req({
+        action: "comment",
+        params: {
+          post_url: "https://www.linkedin.com/feed/update/urn:li:activity:2/",
+          comment_body: "Approved body.",
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
+          target_owner_profile_url: "https://www.linkedin.com/in/jane/",
+        },
+      }),
+      deps(launcher),
+    );
+
+    expect(res).toMatchObject({ ok: false, outcome: "failed_safe" });
+    expect(log.clicks).toBe(0);
+  });
+
+  it("message: does not accept an old identical message as this attempt's proof", async () => {
+    const body = "Same text, new send.";
+    const { launcher } = makeMockLauncher({ collisionBody: body });
+    const res = await runAction(
+      req({
+        action: "message",
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: body,
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
+        },
+      }),
+      deps(launcher),
+    );
+
+    expect(res).toMatchObject({
+      ok: true,
+      external_evidence: {
+        external_reference: "data-id:urn:li:new:1",
+        verification_scope: "actor+target_thread+new_message",
+      },
+    });
+  });
+
+  it("message: fails before typing when the opened thread belongs to another prospect", async () => {
+    const { launcher, log } = makeMockLauncher({
+      threadParticipantProfileUrl: "https://www.linkedin.com/in/not-jane/",
+    });
+    const res = await runAction(
+      req({
+        action: "message",
+        params: {
+          profile_url: "https://www.linkedin.com/in/jane/",
+          message_body: "Approved body.",
+          actor_profile_url: "https://www.linkedin.com/in/test-account/",
+        },
+      }),
+      deps(launcher),
+    );
+
+    expect(res).toMatchObject({ ok: false, outcome: "failed_safe" });
+    expect(log.typed).toHaveLength(0);
+    expect(log.clicks).toBe(1);
   });
 });

@@ -12,12 +12,14 @@ defmodule Nerve.WorkflowsTest do
   setup do
     stub_browser_ok()
     tenant = tenant_fixture()
+    prospect = prospect_fixture(tenant)
+    intelligence_fixture(tenant, prospect)
 
     %{
       tenant: tenant,
       user: user_fixture(tenant),
       campaign: active_campaign_fixture(tenant),
-      prospect: prospect_fixture(tenant)
+      prospect: prospect
     }
   end
 
@@ -68,7 +70,7 @@ defmodule Nerve.WorkflowsTest do
 
     {:ok, _} = Prospects.update_lifecycle(tenant, prospect, %{connected: true})
     {:ok, _} = Workflows.start_campaign_prospect(tenant, campaign, prospect)
-    Enum.each(1..4, fn _ -> step(tenant, prospect.id) end)
+    advance_to_wait_warmth(tenant, user, prospect.id)
 
     :ok =
       Workflows.run_step(
@@ -89,24 +91,54 @@ defmodule Nerve.WorkflowsTest do
     {prospect, approved}
   end
 
+  defp advance_to_wait_warmth(tenant, user, prospect_id) do
+    assert step(tenant, prospect_id) == "like"
+    assert step(tenant, prospect_id) == "comment"
+
+    :ok =
+      Workflows.run_step(
+        tenant,
+        Prospects.get!(tenant, prospect_id),
+        Workflows.get_state(tenant, prospect_id)
+      )
+
+    comment_state = Workflows.get_state(tenant, prospect_id)
+    assert comment_state.paused_reason == "awaiting_content_approval"
+    draft = Outreach.get_draft!(tenant, comment_state.pending_draft_id)
+
+    case Registry.lookup(Nerve.Workflows.Registry, prospect_id) do
+      [{pid, _}] -> GenServer.stop(pid, :normal)
+      [] -> :ok
+    end
+
+    {:ok, approved} = Outreach.approve_draft(tenant, draft.id, %{}, user.id)
+    :ok = Workflows.resume_after_approval(tenant, prospect_id, approved)
+
+    assert step(tenant, prospect_id) == "connect"
+    assert step(tenant, prospect_id) == "wait_warmth"
+  end
+
   test "advances strictly follow → like → comment → connect → wait_warmth", %{
     tenant: t,
+    user: u,
     campaign: c,
     prospect: p
   } do
     p = qualify_fit(t, p)
     {:ok, state} = Workflows.start_campaign_prospect(t, c, p)
     assert state.stage == "follow"
-    assert step(t, p.id) == "like"
-    assert step(t, p.id) == "comment"
-    assert step(t, p.id) == "connect"
-    assert step(t, p.id) == "wait_warmth"
+    advance_to_wait_warmth(t, u, p.id)
   end
 
-  test "never skips a cold profile ahead to outreach", %{tenant: t, campaign: c, prospect: p} do
+  test "never skips a cold profile ahead to outreach", %{
+    tenant: t,
+    user: u,
+    campaign: c,
+    prospect: p
+  } do
     p = qualify_fit(t, p)
     {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
-    Enum.each(1..4, fn _ -> step(t, p.id) end)
+    advance_to_wait_warmth(t, u, p.id)
     assert Workflows.get_state(t, p.id).stage == "wait_warmth"
     # Cold on Warmth → parks at wait_warmth, never advances to outreach on Fit alone.
     assert step(t, p.id) == "wait_warmth"
@@ -124,7 +156,7 @@ defmodule Nerve.WorkflowsTest do
     {:ok, _} = Prospects.update_lifecycle(t, p, %{connected: true})
     {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
 
-    Enum.each(1..4, fn _ -> step(t, p.id) end)
+    advance_to_wait_warmth(t, u, p.id)
     assert Workflows.get_state(t, p.id).stage == "wait_warmth"
 
     # Eligible → drafts a message and PAUSES for human approval (no auto-send under
@@ -156,7 +188,7 @@ defmodule Nerve.WorkflowsTest do
     {:ok, _} = Prospects.update_lifecycle(t, p, %{connected: true})
     {:ok, _} = Workflows.start_campaign_prospect(t, c, p)
 
-    Enum.each(1..4, fn _ -> step(t, p.id) end)
+    advance_to_wait_warmth(t, u, p.id)
     :ok = Workflows.run_step(t, Prospects.get!(t, p.id), Workflows.get_state(t, p.id))
 
     state = Workflows.get_state(t, p.id)
@@ -329,6 +361,48 @@ defmodule Nerve.WorkflowsTest do
     assert Workflows.get_state(ctx.tenant, ctx.prospect.id).stage == "followup_wait"
   end
 
+  test "external message success is authoritative and repairs every rolled-back local effect",
+       ctx do
+    {_prospect, approved} =
+      reach_approved_message(ctx.tenant, ctx.user, ctx.campaign, ctx.prospect)
+
+    :ok = Workflows.resume_after_approval(ctx.tenant, ctx.prospect.id, approved)
+    state = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+
+    assert {:error, {:workflow_transition_failed, :forced_after_external_success}} =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, ctx.prospect.id),
+               state,
+               local_transition_hook: fn :before_workflow_update ->
+                 {:error, :forced_after_external_success}
+               end
+             )
+
+    rolled_back_state = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+    assert rolled_back_state.stage == "outreach_send"
+    assert Outreach.get_draft!(ctx.tenant, approved.id).status == "approved"
+
+    assert :ok =
+             Workflows.run_step(
+               ctx.tenant,
+               Prospects.get!(ctx.tenant, ctx.prospect.id),
+               rolled_back_state
+             )
+
+    repaired = Workflows.get_state(ctx.tenant, ctx.prospect.id)
+    assert repaired.stage == "followup_wait"
+    assert repaired.followup_delay_days in 3..5
+    assert repaired.followup_scheduled_at
+    assert repaired.next_action_at
+
+    assert abs(DateTime.diff(repaired.followup_scheduled_at, repaired.next_action_at, :second)) <=
+             1
+
+    assert Outreach.get_draft!(ctx.tenant, approved.id).status == "dispatched"
+    assert length(all_enqueued(worker: ActionWorker)) == 1
+  end
+
   test "message dispatch pauses when its LinkedIn account is unavailable", ctx do
     {_prospect, approved} =
       reach_approved_message(ctx.tenant, ctx.user, ctx.campaign, ctx.prospect)
@@ -392,10 +466,23 @@ defmodule Nerve.WorkflowsTest do
 
     Enum.each(1..4, fn _ -> step(ctx.tenant, prospect.id) end)
     assert step(ctx.tenant, prospect.id) == "followup_wait"
-    assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 0
+    initial_wait = Workflows.get_state(ctx.tenant, prospect.id)
+    assert initial_wait.followup_count == 0
+    assert initial_wait.followup_delay_days in 3..5
+    assert initial_wait.followup_scheduled_at
 
     assert step(ctx.tenant, prospect.id) == "followup_wait"
-    assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 1
+    first_followup = Workflows.get_state(ctx.tenant, prospect.id)
+    assert first_followup.followup_count == 1
+    assert first_followup.followup_delay_days in 3..5
+
+    assert DateTime.compare(
+             first_followup.followup_scheduled_at,
+             initial_wait.followup_scheduled_at
+           ) in [
+             :gt,
+             :eq
+           ]
 
     assert step(ctx.tenant, prospect.id) == "done"
     assert Workflows.get_state(ctx.tenant, prospect.id).followup_count == 2

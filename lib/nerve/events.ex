@@ -28,7 +28,8 @@ defmodule Nerve.Events do
           optional(:payload) => map(),
           optional(:fit_score) => integer() | nil,
           optional(:warmth_score) => integer() | nil,
-          optional(:occurred_at) => DateTime.t()
+          optional(:occurred_at) => DateTime.t(),
+          optional(:event_id) => Ecto.UUID.t()
         }
 
   @doc """
@@ -46,7 +47,7 @@ defmodule Nerve.Events do
     case PIIGate.screen(event_type, gate_record) do
       {:ok, _safe} ->
         Writer.insert(%{
-          event_id: Ecto.UUID.generate(),
+          event_id: Map.get(attrs, :event_id) || Ecto.UUID.generate(),
           occurred_at: Map.get(attrs, :occurred_at) || DateTime.utc_now(),
           tenant_ref: tenant_ref,
           prospect_ref: Map.get(attrs, :prospect_ref),

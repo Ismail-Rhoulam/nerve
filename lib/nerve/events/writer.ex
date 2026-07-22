@@ -15,7 +15,10 @@ defmodule Nerve.Events.Writer do
   def insert(attrs) do
     attrs
     |> Event.insert_changeset()
-    |> Repo.insert()
+    |> Repo.insert(
+      on_conflict: :nothing,
+      conflict_target: [:event_id, :occurred_at]
+    )
   end
 
   @doc "Reads the latest events for a prospect_ref (read-only; Plane B is append-only)."

@@ -19,7 +19,8 @@ export async function connectionRequest(ctx: ActionContext): Promise<ActionOutco
   const connectBtn = ctx.page.getByRole("button", { name: SELECTORS.connectButton }).first();
   const present = await connectBtn.isVisible();
   if (!present) {
-    if (await invitationCompleted(ctx)) return outcome(ctx, profileUrl, note, false, true);
+    const state = await existingConnectionState(ctx);
+    if (state) return outcome(ctx, profileUrl, note, false, true, state);
     throw new Error("connect button not visible on profile (already connected/pending or selector drift)");
   }
   await connectBtn.click({ timeout: TIMEOUTS.action });
@@ -36,28 +37,37 @@ export async function connectionRequest(ctx: ActionContext): Promise<ActionOutco
   }
 
   if (ctx.dryRun) {
-    return outcome(ctx, profileUrl, note, true, false);
+    return outcome(ctx, profileUrl, note, true, false, "dry_run");
   }
 
   const sendButton = ctx.page.getByRole("button", { name: SELECTORS.sendInviteButton }).first();
   await requireEnabled(sendButton, "send invitation");
   await finalMutationClick(ctx, profileUrl, "send_invitation", () =>
     sendButton.click({ timeout: TIMEOUTS.action }),
-    () => invitationCompleted(ctx),
+    () => invitationPending(ctx),
   );
-  return outcome(ctx, profileUrl, note, false, false);
+  return outcome(ctx, profileUrl, note, false, false, "invitation_created_by_attempt");
 }
 
-async function invitationCompleted(ctx: ActionContext): Promise<boolean> {
+async function invitationPending(ctx: ActionContext): Promise<boolean> {
   const pending = ctx.page.getByRole("button", { name: SELECTORS.pendingInviteButton }).first();
-  if (await pending.isVisible()) return true;
-  return ctx.page.getByRole("button", { name: SELECTORS.messageButton }).first().isVisible();
+  return pending.isVisible();
 }
 
-function outcome(ctx: ActionContext, profileUrl: string, note: string | undefined, dryRun: boolean, alreadyCompleted: boolean): ActionOutcome {
+async function existingConnectionState(ctx: ActionContext): Promise<"preexisting_pending" | "already_connected" | null> {
+  if (await invitationPending(ctx)) return "preexisting_pending";
+  if (await ctx.page.getByRole("button", { name: SELECTORS.messageButton }).first().isVisible()) {
+    return "already_connected";
+  }
+  return null;
+}
+
+function outcome(ctx: ActionContext, profileUrl: string, note: string | undefined, dryRun: boolean, alreadyCompleted: boolean, completionKind: string): ActionOutcome {
   const externalEvidence = evidence(ctx, profileUrl, "send_invitation", !dryRun && !alreadyCompleted);
   externalEvidence.read_after_write_verified = !dryRun;
   externalEvidence.already_completed = alreadyCompleted;
+  externalEvidence.completion_kind = completionKind;
+  externalEvidence.verification_scope = "target_profile+invitation_state";
 
   return {
     result: {
@@ -70,7 +80,7 @@ function outcome(ctx: ActionContext, profileUrl: string, note: string | undefine
     externalEvidence,
     events: [
       {
-        event_type: "connection_requested",
+        event_type: alreadyCompleted ? "connection_preexisting" : "connection_requested",
         payload: { profile_url: profileUrl, with_note: Boolean(note), dry_run: dryRun },
       },
     ],

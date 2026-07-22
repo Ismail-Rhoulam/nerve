@@ -42,5 +42,15 @@ config :nerve, :seams,
   browser_pool_url: "http://127.0.0.1:8002",
   proxy_gateway_url: "http://127.0.0.1:8003"
 
+config :nerve, Nerve.LinkedIn.ProxyControl,
+  route_secret: "dev-only-proxy-route-secret",
+  providers: %{
+    "managed_gateway" => %{
+      endpoint_template: "http://{account_id}:{route_key}@127.0.0.1:8003",
+      credential_version: 1,
+      allow_private: true
+    }
+  }
+
 # LLM client points at the external API in prod; dev defaults to a deterministic stub.
 config :nerve, Nerve.LLM, adapter: Nerve.LLM.StubAdapter

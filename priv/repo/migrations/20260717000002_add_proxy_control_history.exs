@@ -45,7 +45,47 @@ defmodule Nerve.Repo.Migrations.AddProxyControlHistory do
 
     execute("GRANT SELECT, INSERT, UPDATE, DELETE ON proxy_assignment_history TO nerve_app")
 
-    execute("UPDATE linkedin_accounts SET proxy_url = NULL")
+    # Existing encrypted account proxy credentials cannot be silently discarded.
+    # Preserve them in an account-scoped assignment, quarantine the route, and
+    # fence every affected account until an operator provisions and verifies a
+    # provider-managed route.
+    execute("""
+    INSERT INTO proxy_assignments (
+      linkedin_account_id, tenant_id, proxy_url, provider_ref, credential_version,
+      status, request_count, inserted_at, updated_at
+    )
+    SELECT id, tenant_id, proxy_url, 'legacy_import', 1, 'failed', 0, now(), now()
+    FROM linkedin_accounts
+    WHERE proxy_url IS NOT NULL
+    ON CONFLICT (linkedin_account_id) DO UPDATE SET
+      proxy_url = EXCLUDED.proxy_url,
+      provider_ref = 'legacy_import',
+      credential_version = 1,
+      status = 'failed',
+      updated_at = now()
+    """)
+
+    execute("""
+    INSERT INTO proxy_assignment_history (
+      id, tenant_id, linkedin_account_id, provider_ref, credential_version,
+      status, inserted_at
+    )
+    SELECT gen_random_uuid(), tenant_id, id, 'legacy_import', 1, 'quarantined', now()
+    FROM linkedin_accounts
+    WHERE proxy_url IS NOT NULL
+    """)
+
+    execute("""
+    UPDATE linkedin_accounts
+    SET proxy_url = NULL,
+        status = 'paused',
+        health_status = 'unknown',
+        pause_reason = 'proxy_migration_reverification_required',
+        paused_at = now(),
+        connection_version = connection_version + 1,
+        updated_at = now()
+    WHERE proxy_url IS NOT NULL
+    """)
   end
 
   def down do

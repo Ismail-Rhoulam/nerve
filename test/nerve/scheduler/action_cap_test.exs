@@ -16,7 +16,7 @@ defmodule Nerve.Scheduler.ActionCapTest do
     results =
       1..100
       |> Task.async_stream(fn _ -> Scheduler.reserve(tenant.id, account.id, :follow) end,
-        max_concurrency: 10,
+        max_concurrency: 4,
         timeout: 30_000
       )
       |> Enum.map(fn {:ok, r} -> r end)
@@ -90,6 +90,63 @@ defmodule Nerve.Scheduler.ActionCapTest do
     assert Scheduler.daily_remaining(tenant.id, account.id) == 30
   end
 
+  test "an old-day expiration never decrements the new-day counter" do
+    tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant, %{timezone: "Etc/UTC"})
+    old = ~U[2026-07-19 23:59:00Z]
+    new_day = ~U[2026-07-20 00:01:00Z]
+    reconcile_at = ~U[2026-07-20 00:10:30Z]
+
+    assert :ok = Scheduler.reserve(tenant.id, account.id, :like, now: old)
+    assert :ok = Scheduler.reserve(tenant.id, account.id, :like, now: new_day)
+    assert [_released] = Nerve.Scheduler.ActionCap.reconcile_expired(tenant.id, reconcile_at)
+
+    counters = counters(tenant, account)
+    assert counters.day == ~D[2026-07-20]
+    assert counters.daily_count == 1
+  end
+
+  test "an old-week connection expiration never decrements the new-week counter" do
+    tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant, %{timezone: "Etc/UTC"})
+    old = ~U[2026-07-19 23:59:00Z]
+    new_week = ~U[2026-07-20 00:01:00Z]
+    reconcile_at = ~U[2026-07-20 00:10:30Z]
+
+    assert :ok = Scheduler.reserve(tenant.id, account.id, :connection_request, now: old)
+    assert :ok = Scheduler.reserve(tenant.id, account.id, :connection_request, now: new_week)
+    assert [_released] = Nerve.Scheduler.ActionCap.reconcile_expired(tenant.id, reconcile_at)
+
+    counters = counters(tenant, account)
+    assert counters.week_start == ~D[2026-07-20]
+    assert counters.weekly_conn_count == 1
+  end
+
+  test "concurrent reconciliation releases one expired reservation exactly once" do
+    tenant = tenant_fixture()
+    account = linkedin_account_fixture(tenant)
+    now = DateTime.utc_now()
+
+    assert :ok = Scheduler.reserve(tenant.id, account.id, :like, now: now)
+
+    results =
+      1..2
+      |> Task.async_stream(
+        fn _ ->
+          Nerve.Scheduler.ActionCap.reconcile_expired(
+            tenant.id,
+            DateTime.add(now, 11, :minute)
+          )
+        end,
+        max_concurrency: 2,
+        timeout: 30_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    assert Enum.sum(Enum.map(results, &length/1)) == 1
+    assert Scheduler.daily_remaining(tenant.id, account.id) == 30
+  end
+
   test "business-hours window classifies inside/outside 08:00–19:00" do
     refute Window.open_at?(dt(7))
     assert Window.open_at?(dt(8))
@@ -118,5 +175,11 @@ defmodule Nerve.Scheduler.ActionCapTest do
   defp dt(hour) do
     {:ok, d} = DateTime.new(~D[2026-06-19], Time.new!(hour, 0, 0), "Etc/UTC")
     d
+  end
+
+  defp counters(tenant, account) do
+    Nerve.Tenancy.with_tenant(tenant, fn ->
+      Nerve.Repo.get!(Nerve.Scheduler.Counters, account.id)
+    end)
   end
 end

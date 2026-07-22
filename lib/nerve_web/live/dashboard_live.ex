@@ -32,14 +32,12 @@ defmodule NerveWeb.DashboardLive do
         label="Warmth crossings"
         value={@metrics.warmth_threshold_crossings}
         pass={@metrics.warmth_threshold_crossings >= 15}
-      />
-      <.metric label="Messages sent" value={@metrics.messages_sent} />
+      /> <.metric label="Messages sent" value={@metrics.messages_sent} />
       <.metric
         label="Reply rate"
         value={percent(@metrics.reply_rate)}
         pass={@metrics.reply_rate >= 0.15}
-      />
-      <.metric label="SQLs" value={@metrics.sqls} pass={@metrics.sqls >= 1} />
+      /> <.metric label="SQLs" value={@metrics.sqls} pass={@metrics.sqls >= 1} />
       <.metric
         label="Account warnings"
         value={@metrics.account_warnings}
@@ -64,6 +62,7 @@ defmodule NerveWeb.DashboardLive do
       (@pass == nil and not @danger) && "border-zinc-200"
     ]}>
       <div class="text-2xl font-semibold text-zinc-900">{@value}</div>
+
       <div class="mt-1 text-xs uppercase tracking-wide text-zinc-500">{@label}</div>
     </div>
     """

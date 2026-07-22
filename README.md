@@ -82,19 +82,22 @@ Implemented and covered by automated tests:
 - discovery and provenance-backed prospect intelligence;
 - campaigns, durable prospect workflows, scheduling, quotas, and idempotent
   browser action attempts;
-- first-message review mode, inbox synchronization, basic configurable handoff
-  signal creation/listing, atomic ownership transfer, and notifications;
+- durable resumable inbound processing with mandatory hard stops and suppressions;
+- provenance-bound content policy and approval integrity for comments and messages;
+- randomized persisted 3-5 day follow-ups, period-safe quota reconciliation, and
+  authoritative recovery after externally successful actions;
+- versioned structured handoff signals, reassignment history, complete case context,
+  atomic ownership transfer, and durable notification escalation;
+- account-specific proxy-provider routes and ownership-specific browser verification;
 - Phoenix operator screens, Python scoring/PII sidecar, Playwright worker, and
   Docker deployment stack.
 
 Still required before the product can be described as MVP-complete:
 
-- bounded follow-up generation and dispatch stopped by inbound reply;
-- mandatory hard stops and durable suppression records;
-- complete handoff signal edit/version/assignment/delivery-policy controls;
-- failed-safe quota reservation reconciliation;
 - the full integrated pilot with a real LinkedIn test account, dedicated proxy,
-  restart/retry checks, and zero duplicate or post-handoff actions.
+  restart/retry checks, and zero duplicate or post-handoff actions. The repository
+  includes a fail-closed two-account egress verifier and the pilot runbook in
+  `.docs/08-pr-7-verification.md`; only real credentials can produce acceptance evidence.
 
 Re-authentication is currently operator-assisted: capture a fresh Playwright
 `storageState` for the expected LinkedIn identity, paste it into the account's

@@ -20,6 +20,16 @@ defmodule Nerve.Outreach.Draft do
     field :status, :string, default: "pending"
     field :body, :string
     field :context_ref, :string
+    field :evidence_refs, {:array, :binary_id}, default: []
+    field :source_urls, {:array, :string}, default: []
+    field :claims, :map, default: %{}
+    field :target_url, Nerve.EncryptedBinary, redact: true
+    field :target_owner_profile_url, Nerve.EncryptedBinary, redact: true
+    field :target_intelligence_id, :binary_id
+    field :content_hash, :string
+    field :approved_content_hash, :string
+    field :evidence_digest, :string
+    field :policy_version, :integer, default: 1
     field :variant_id, :binary_id
     field :generated_by, :string, default: "stub"
     field :approved_by, :binary_id
@@ -44,10 +54,19 @@ defmodule Nerve.Outreach.Draft do
       :kind,
       :body,
       :context_ref,
+      :evidence_refs,
+      :source_urls,
+      :claims,
+      :target_url,
+      :target_owner_profile_url,
+      :target_intelligence_id,
+      :content_hash,
+      :evidence_digest,
+      :policy_version,
       :variant_id,
       :generated_by
     ])
-    |> validate_required([:tenant_id, :prospect_id, :kind, :body])
+    |> validate_required([:tenant_id, :prospect_id, :kind, :body, :content_hash])
     |> validate_inclusion(:kind, @kinds)
     |> put_change(:status, "pending")
   end
@@ -58,9 +77,10 @@ defmodule Nerve.Outreach.Draft do
   """
   def approval_changeset(%__MODULE__{status: "pending"} = draft, attrs, approver_id) do
     draft
-    |> cast(attrs, [:body])
-    |> validate_required([:body])
+    |> cast(attrs, [:body, :claims, :content_hash, :evidence_digest])
+    |> validate_required([:body, :content_hash, :evidence_digest])
     |> put_change(:status, "approved")
+    |> put_change(:approved_content_hash, value(attrs, :content_hash))
     |> put_change(:approved_by, approver_id)
     |> put_change(:approved_at, DateTime.utc_now())
     |> optimistic_lock(:authorization_version)
@@ -86,6 +106,8 @@ defmodule Nerve.Outreach.Draft do
     |> optimistic_lock(:authorization_version)
   end
 
+  def dispatch_changeset(%__MODULE__{status: "dispatched"} = draft), do: change(draft)
+
   def dispatch_changeset(%__MODULE__{} = draft) do
     draft |> change() |> add_error(:status, "only an approved draft can be dispatched")
   end
@@ -95,4 +117,6 @@ defmodule Nerve.Outreach.Draft do
       when classification in @reply_classes do
     change(draft, reply_body: reply_body, reply_classification: classification)
   end
+
+  defp value(attrs, key), do: Map.get(attrs, key) || Map.get(attrs, to_string(key))
 end

@@ -27,6 +27,7 @@ defmodule Nerve.Notifications.DeliveryWorker do
         {:error, reason} ->
           if attempt >= max_attempts do
             {:ok, _delivery} = Notifications.mark_escalated(tenant, delivery, reason)
+            Notifications.escalate_terminal_failure(tenant, delivery, reason)
           else
             {:ok, _delivery} = Notifications.mark_failed(tenant, delivery, reason)
           end
