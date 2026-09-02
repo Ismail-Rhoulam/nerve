@@ -56,11 +56,38 @@ defmodule Nerve.CampaignsTest do
                voice: "Voice",
                cta: "CTA",
                automation_policy: "unlimited",
-               max_followups: 99
+               max_followups: 99,
+               followup_interval_days: 1
              })
 
     errors = errors_on(changeset)
     assert errors.automation_policy
     assert errors.max_followups
+    assert errors.followup_interval_days
+  end
+
+  test "accepts both hard cadence boundaries", %{tenant: tenant, account: account} do
+    attrs = %{
+      linkedin_account_id: account.id,
+      offer: "Offer",
+      voice: "Voice",
+      cta: "CTA"
+    }
+
+    assert {:ok, minimum} =
+             Campaigns.create_campaign(
+               tenant,
+               Map.merge(attrs, %{name: "Minimum cadence", followup_interval_days: 3})
+             )
+
+    assert minimum.followup_interval_days == 3
+
+    assert {:ok, strictest} =
+             Campaigns.create_campaign(
+               tenant,
+               Map.merge(attrs, %{name: "Strict cadence", followup_interval_days: 5})
+             )
+
+    assert strictest.followup_interval_days == 5
   end
 end

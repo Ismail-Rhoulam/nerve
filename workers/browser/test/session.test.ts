@@ -5,12 +5,13 @@
  */
 
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   checkSessionHealth,
   ensureSessionsDir,
+  installSessionState,
   isSafeUserId,
   saveSession,
   sessionPathFor,
@@ -41,6 +42,23 @@ describe("session paths", () => {
 });
 
 describe("storageState save roundtrip", () => {
+  it("uses collision-resistant temporary files for simultaneous writes", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "nerve-sessions-"));
+    tempDirs.push(dir);
+    const storagePath = path.join(dir, "account-1.json");
+    const first = { cookies: [{ name: "li_at", value: "one" }], origins: [] };
+    const second = { cookies: [{ name: "li_at", value: "two" }], origins: [] };
+
+    await Promise.all([
+      installSessionState(storagePath, first),
+      installSessionState(storagePath, second),
+    ]);
+
+    const saved = JSON.parse(await readFile(storagePath, "utf8"));
+    expect(["one", "two"]).toContain(saved.cookies[0].value);
+    expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
   it("saves to the same path it would load from, indexedDB opt-in", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "nerve-sessions-"));
     tempDirs.push(dir);
@@ -48,7 +66,7 @@ describe("storageState save roundtrip", () => {
 
     const storagePath = path.join(dir, "user-1.json");
     // Seed an initial session (as if Elixir provisioned it).
-    await writeFile(storagePath, JSON.stringify({ cookies: ["li_at=v1"] }), "utf8");
+    await writeFile(storagePath, JSON.stringify({ cookies: [], origins: [] }), "utf8");
 
     // A mock context whose storageState() writes the "refreshed" session to the path.
     const fakeContext: BrowserContextLike = {
@@ -57,9 +75,11 @@ describe("storageState save roundtrip", () => {
       },
       setDefaultTimeout() {},
       async storageState(opts) {
-        expect(opts.indexedDB).toBe(true);
-        await writeFile(opts.path, JSON.stringify({ cookies: ["li_at=v2-rotated"] }), "utf8");
-        return null;
+        expect(opts?.indexedDB).toBe(true);
+        return {
+          cookies: [{ name: "li_at", value: "v2-rotated", domain: ".linkedin.com" }],
+          origins: [],
+        };
       },
       async close() {},
     };
@@ -67,7 +87,7 @@ describe("storageState save roundtrip", () => {
     await saveSession(fakeContext, storagePath);
 
     const after = JSON.parse(await readFile(storagePath, "utf8"));
-    expect(after.cookies).toContain("li_at=v2-rotated");
+    expect(after.cookies[0].value).toBe("v2-rotated");
   });
 });
 
@@ -83,6 +103,21 @@ function fakePage(finalUrl: string, authedVisible: boolean): PageLike {
     async click() {},
     async pressSequentially() {},
     async fill() {},
+    async count() {
+      return 0;
+    },
+    async all() {
+      return [];
+    },
+    locator() {
+      return probe;
+    },
+    async textContent() {
+      return null;
+    },
+    async getAttribute() {
+      return null;
+    },
   };
   return {
     async goto() {

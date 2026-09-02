@@ -9,6 +9,41 @@
 
 import { z } from "zod";
 
+const LinkedInProfileUrlSchema = z
+  .string()
+  .url()
+  .max(500)
+  .refine((value) => {
+    const url = new URL(value);
+    return ["linkedin.com", "www.linkedin.com"].includes(url.hostname.toLowerCase()) &&
+      /^\/in\/[^/?#]+\/?$/.test(url.pathname);
+  }, "expected a canonical LinkedIn profile URL");
+
+const ProxyUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine((value) => ["http:", "https:", "socks5:"].includes(new URL(value).protocol), {
+    message: "unsupported proxy scheme",
+  })
+  .refine((value) => hasExplicitPort(value), {
+    message: "proxy URL must include an explicit port",
+  });
+
+function hasExplicitPort(value: string): boolean {
+  const authority = value.split("://", 2)[1]?.split(/[/?#]/, 1)[0] ?? "";
+  const hostPort = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+  return /^\[[^\]]+\]:\d+$/.test(hostPort) || /:\d+$/.test(hostPort);
+}
+
+export const StorageStateSchema = z
+  .object({
+    cookies: z.array(z.record(z.string(), z.unknown())).max(5_000),
+    origins: z.array(z.record(z.string(), z.unknown())).max(1_000),
+  })
+  .strict();
+export type StorageState = z.infer<typeof StorageStateSchema>;
+
 /** The atomic actions the worker can perform. One /execute call = one action. */
 export const ActionSchema = z.enum([
   "profile_view",
@@ -29,7 +64,11 @@ export type Action = z.infer<typeof ActionSchema>;
 export const ParamsSchema = z
   .object({
     /** Canonical LinkedIn profile URL — used by profile_view, follow, connection_request. */
-    profile_url: z.string().url().optional(),
+    profile_url: LinkedInProfileUrlSchema.optional(),
+    /** Authenticated actor whose newly-created content must be observed after mutation. */
+    actor_profile_url: LinkedInProfileUrlSchema.optional(),
+    /** Owner of the post targeted by a comment. Must match the rendered post author. */
+    target_owner_profile_url: LinkedInProfileUrlSchema.optional(),
     /** Canonical LinkedIn post/activity URL — used by like, comment. */
     post_url: z.string().url().optional(),
     /** Already-human-approved comment text. The worker only types it; never drafts. */
@@ -65,7 +104,15 @@ export const ExecuteRequestSchema = z.object({
   action_attempt_id: z.string().min(1),
   idempotency_key: z.string().min(1).max(255),
   params: ParamsSchema.default({}),
-  proxy_url: z.string().min(1),
+  proxy_url: ProxyUrlSchema,
+  storage_state: StorageStateSchema,
+  locale: z.string().min(2).max(35),
+  timezone_id: z.string().min(1).max(64),
+  connection_version: z.number().int().positive(),
+  expected_egress_ip: z.string().ip(),
+  expected_proxy_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  execute_before: z.string().datetime({ offset: true }),
+  authorization_token: z.string().min(32).max(4096),
   dry_run: z.boolean().default(false),
 });
 export type ExecuteRequest = z.infer<typeof ExecuteRequestSchema>;
@@ -92,7 +139,17 @@ export interface ExternalEvidence {
   browser_url: string | null;
   mutation_control: string | null;
   mutation_attempted: boolean;
+  read_after_write_verified?: boolean;
+  already_completed?: boolean;
   dry_run: boolean;
+  egress_ip?: string;
+  egress_timezone?: string;
+  proxy_fingerprint?: string;
+  connection_version?: number;
+  external_reference?: string;
+  verified_at?: string;
+  verification_scope?: string;
+  completion_kind?: string;
 }
 
 /** Success response: the action ran (or was simulated under dry_run). */
@@ -103,6 +160,7 @@ export interface ExecuteOkResponse {
   result: Record<string, unknown>;
   external_evidence: ExternalEvidence;
   events: WorkerEvent[];
+  storage_state: StorageState;
 }
 
 /**
@@ -121,7 +179,13 @@ export type ExecuteResponse = ExecuteOkResponse | ExecuteReauthResponse | Execut
 
 export const InboxSyncRequestSchema = z.object({
   linkedin_account_id: z.string().min(1),
-  proxy_url: z.string().min(1),
+  proxy_url: ProxyUrlSchema,
+  storage_state: StorageStateSchema,
+  locale: z.string().min(2).max(35),
+  timezone_id: z.string().min(1).max(64),
+  connection_version: z.number().int().positive(),
+  expected_egress_ip: z.string().ip(),
+  expected_proxy_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   max_threads: z.number().int().min(1).max(100).default(25),
 });
 export type InboxSyncRequest = z.infer<typeof InboxSyncRequestSchema>;
@@ -134,8 +198,50 @@ export interface InboxMessage {
 }
 
 export type InboxSyncResponse =
-  | { ok: true; session_health: "ok"; messages: InboxMessage[] }
+  | {
+      ok: true;
+      session_health: "ok";
+      messages: InboxMessage[];
+      storage_state: StorageState;
+      egress_ip: string;
+      egress_timezone: string;
+      proxy_fingerprint: string;
+      connection_version: number;
+    }
   | { ok: false; session_health: "expired" | "challenged" | "restricted"; reauth_required: true };
+
+export const SessionValidationRequestSchema = z.object({
+  linkedin_account_id: z.string().min(1).max(128),
+  storage_state: StorageStateSchema,
+  proxy_url: ProxyUrlSchema,
+  expected_profile_url: LinkedInProfileUrlSchema,
+  expected_proxy_fingerprint: z.string().length(64).nullable().optional(),
+  expected_egress_ip: z.string().max(64).nullable().optional(),
+  locale: z.string().min(2).max(35),
+  timezone_id: z.string().min(1).max(64),
+  connection_version: z.number().int().positive(),
+});
+export type SessionValidationRequest = z.infer<typeof SessionValidationRequestSchema>;
+
+export type SessionValidationResponse =
+  | {
+      ok: true;
+      session_health: "ok";
+      authenticated_profile_url: string;
+      profile_identifier: string;
+      egress_ip: string;
+      egress_timezone: string;
+      egress_country: string | null;
+      proxy_fingerprint: string;
+      connection_version: number;
+      storage_state: StorageState;
+    }
+  | {
+      ok: false;
+      session_health: SessionHealth;
+      error: string;
+      reauth_required?: true;
+    };
 
 /**
  * Action-failure response. `failed_safe` (HTTP 502) permits policy-controlled

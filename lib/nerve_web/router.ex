@@ -29,6 +29,11 @@ defmodule NerveWeb.Router do
     post "/login", UserSessionController, :create
   end
 
+  scope "/internal", NerveWeb do
+    pipe_through [:api]
+    post "/browser/authorize", MutationAuthorizationController, :authorize
+  end
+
   # --- Authenticated operator surface (pilot ops + approval queue) -----------
   scope "/", NerveWeb do
     pipe_through [:browser, :require_authenticated_user]
@@ -42,6 +47,7 @@ defmodule NerveWeb.Router do
       live "/approvals", ApprovalQueueLive, :index
       live "/prospects", ProspectsLive, :index
       live "/prospects/:id", ProspectLive, :show
+      live "/linkedin", LinkedInAccountsLive, :index
       live "/linkedin-accounts", LinkedInAccountsLive, :index
       live "/campaigns", CampaignsLive, :index
       live "/handoffs", HandoffsLive, :index

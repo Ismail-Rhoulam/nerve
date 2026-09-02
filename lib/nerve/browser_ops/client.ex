@@ -5,39 +5,9 @@ defmodule Nerve.BrowserOps.Client do
   success / re-auth-required (200) from a genuine action failure (502, retryable).
   """
 
-  @spec execute(
-          String.t(),
-          String.t(),
-          String.t(),
-          String.t(),
-          String.t(),
-          map(),
-          String.t(),
-          boolean()
-        ) ::
-          {:ok, map()} | {:error, term()}
-  def execute(
-        action,
-        user_id,
-        account_id,
-        attempt_id,
-        idempotency_key,
-        params,
-        proxy_url,
-        dry_run
-      ) do
+  @spec execute(map()) :: {:ok, map()} | {:error, term()}
+  def execute(body) when is_map(body) do
     req = Req.new(base_url: pool_url(), receive_timeout: 90_000) |> Req.merge(req_options())
-
-    body = %{
-      action: action,
-      user_id: user_id,
-      linkedin_account_id: account_id,
-      action_attempt_id: attempt_id,
-      idempotency_key: idempotency_key,
-      params: params,
-      proxy_url: proxy_url,
-      dry_run: dry_run
-    }
 
     case Req.post(req, url: "/execute", json: body) do
       {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
@@ -60,7 +30,17 @@ defmodule Nerve.BrowserOps.Client do
     end
   end
 
-  def sync_inbox(account_id, proxy_url, max_threads \\ 25) do
+  def sync_inbox(
+        account_id,
+        proxy_url,
+        storage_state,
+        locale,
+        timezone_id,
+        connection_version,
+        expected_egress_ip,
+        expected_proxy_fingerprint,
+        max_threads \\ 25
+      ) do
     req = Req.new(base_url: pool_url(), receive_timeout: 90_000) |> Req.merge(req_options())
 
     case Req.post(req,
@@ -68,6 +48,12 @@ defmodule Nerve.BrowserOps.Client do
            json: %{
              linkedin_account_id: account_id,
              proxy_url: proxy_url,
+             storage_state: storage_state,
+             locale: locale,
+             timezone_id: timezone_id,
+             connection_version: connection_version,
+             expected_egress_ip: expected_egress_ip,
+             expected_proxy_fingerprint: expected_proxy_fingerprint,
              max_threads: max_threads
            }
          ) do

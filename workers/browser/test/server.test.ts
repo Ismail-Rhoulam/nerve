@@ -9,6 +9,8 @@
 import { describe, it, expect } from "vitest";
 import { assertLoopbackHost, buildServer, type ServerConfig } from "../src/server.js";
 import { makeMockLauncher, type MockOptions } from "./mockPlaywright.js";
+import { proxyFingerprint } from "../src/egress.js";
+import path from "node:path";
 
 function makeApp(slots = 4, mockOpts: MockOptions = {}) {
   const { launcher } = makeMockLauncher(mockOpts);
@@ -17,7 +19,9 @@ function makeApp(slots = 4, mockOpts: MockOptions = {}) {
     host: "127.0.0.1",
     port: 0,
     launcher,
-    sessionPath: (userId) => `/tmp/test-sessions/${userId}.json`,
+    authorizeMutation: async () => {},
+    sessionPath: (userId) =>
+      path.resolve(process.cwd(), "../../.tmp/browser", `server-${process.pid}`, `${userId}.json`),
   };
   return buildServer(config);
 }
@@ -29,6 +33,17 @@ const validBody = {
   action_attempt_id: "attempt-1",
   idempotency_key: "linkedin-account-1:attempt-1",
   proxy_url: "http://u:p@gw.example.com:8000",
+  storage_state: { cookies: [], origins: [] },
+  locale: "en-US",
+  timezone_id: "UTC",
+  connection_version: 1,
+  expected_egress_ip: "203.0.113.10",
+  expected_proxy_fingerprint: proxyFingerprint(
+    "http://u:p@gw.example.com:8000",
+    "203.0.113.10",
+  ),
+  execute_before: "2099-01-01T19:00:00Z",
+  authorization_token: "signed-test-authorization-token-0000000000000000",
   params: { post_url: "https://www.linkedin.com/feed/update/urn:li:activity:1/" },
   dry_run: true,
 };
@@ -96,6 +111,17 @@ describe("POST /execute — schema validation", () => {
     await app.close();
   });
 
+  it("422 when the proxy endpoint omits its explicit port", async () => {
+    const app = makeApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/execute",
+      payload: { ...validBody, proxy_url: "http://u:p@gw.example.com" },
+    });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
+
   it.each(["linkedin_account_id", "action_attempt_id", "idempotency_key"])(
     "422 when required attempt metadata %s is missing",
     async (field) => {
@@ -107,6 +133,21 @@ describe("POST /execute — schema validation", () => {
       await app.close();
     },
   );
+
+  it.each([
+    "locale",
+    "timezone_id",
+    "connection_version",
+    "expected_egress_ip",
+    "expected_proxy_fingerprint",
+  ])("422 when required connection evidence %s is missing", async (field) => {
+    const app = makeApp();
+    const payload = { ...validBody } as Record<string, unknown>;
+    delete payload[field];
+    const res = await app.inject({ method: "POST", url: "/execute", payload });
+    expect(res.statusCode).toBe(422);
+    await app.close();
+  });
 
   it("422 on a non-URL profile/post param", async () => {
     const app = makeApp();
@@ -183,6 +224,17 @@ describe("POST /execute — defaults", () => {
         action_attempt_id: "attempt-2",
         idempotency_key: "linkedin-account-2:attempt-2",
         proxy_url: "http://u:p@gw.example.com:8000",
+        storage_state: { cookies: [], origins: [] },
+        locale: "en-US",
+        timezone_id: "UTC",
+        connection_version: 1,
+        expected_egress_ip: "203.0.113.10",
+        expected_proxy_fingerprint: proxyFingerprint(
+          "http://u:p@gw.example.com:8000",
+          "203.0.113.10",
+        ),
+        execute_before: "2099-01-01T19:00:00Z",
+        authorization_token: "signed-test-authorization-token-0000000000000000",
         params: { profile_url: "https://www.linkedin.com/in/someone/" },
       },
     });
@@ -212,6 +264,15 @@ describe("POST /inbox/sync", () => {
   const inboxBody = {
     linkedin_account_id: "linkedin-account-1",
     proxy_url: "http://u:p@gw.example.com:8000",
+    storage_state: { cookies: [], origins: [] },
+    locale: "en-US",
+    timezone_id: "UTC",
+    connection_version: 1,
+    expected_egress_ip: "203.0.113.10",
+    expected_proxy_fingerprint: proxyFingerprint(
+      "http://u:p@gw.example.com:8000",
+      "203.0.113.10",
+    ),
     max_threads: 25,
   };
 
@@ -226,7 +287,19 @@ describe("POST /inbox/sync", () => {
     const app = makeApp(4, { authedVisible: true });
     const res = await app.inject({ method: "POST", url: "/inbox/sync", payload: inboxBody });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, session_health: "ok", messages: [] });
+    expect(res.json()).toEqual({
+      ok: true,
+      session_health: "ok",
+      messages: [],
+      storage_state: { cookies: [], origins: [] },
+      egress_ip: "203.0.113.10",
+      egress_timezone: "UTC",
+      proxy_fingerprint: proxyFingerprint(
+        "http://u:p@gw.example.com:8000",
+        "203.0.113.10",
+      ),
+      connection_version: 1,
+    });
     await app.close();
   });
 
@@ -235,6 +308,56 @@ describe("POST /inbox/sync", () => {
     const res = await app.inject({ method: "POST", url: "/inbox/sync", payload: inboxBody });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ ok: false, session_health: "challenged", reauth_required: true });
+    await app.close();
+  });
+});
+
+describe("POST /session/validate", () => {
+  const validationBody = {
+    linkedin_account_id: "linkedin-account-1",
+    storage_state: {
+      cookies: [{ name: "li_at", value: "database", domain: ".linkedin.com" }],
+      origins: [],
+    },
+    proxy_url: "http://u:p@gw.example.com:8000",
+    expected_profile_url: "https://www.linkedin.com/in/test-account/",
+    locale: "en-US",
+    timezone_id: "UTC",
+    connection_version: 1,
+  };
+
+  it("loads the submitted state and verifies current identity plus egress", async () => {
+    const app = makeApp(4, {
+      identityUrl: "https://www.linkedin.com/in/test-account/",
+      egressIp: "203.0.113.10",
+      egressTimezone: "UTC",
+    });
+    const res = await app.inject({ method: "POST", url: "/session/validate", payload: validationBody });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      ok: true,
+      profile_identifier: "test-account",
+      egress_ip: "203.0.113.10",
+      storage_state: { cookies: [], origins: [] },
+    });
+    await app.close();
+  });
+
+  it("fails closed when the authenticated identity differs", async () => {
+    const app = makeApp(4, { identityUrl: "https://www.linkedin.com/in/another-account/" });
+    const res = await app.inject({ method: "POST", url: "/session/validate", payload: validationBody });
+    expect(res.json()).toMatchObject({ ok: false, error: "linkedin_identity_mismatch" });
+    await app.close();
+  });
+
+  it("fails closed when a previously verified egress changes", async () => {
+    const app = makeApp(4, { egressIp: "203.0.113.11" });
+    const res = await app.inject({
+      method: "POST",
+      url: "/session/validate",
+      payload: { ...validationBody, expected_egress_ip: "203.0.113.10" },
+    });
+    expect(res.json()).toMatchObject({ ok: false, error: "proxy_egress_mismatch" });
     await app.close();
   });
 });

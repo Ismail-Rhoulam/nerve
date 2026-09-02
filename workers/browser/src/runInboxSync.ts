@@ -1,6 +1,9 @@
 import { resolveProxy } from "./proxy.js";
+import { proxyFingerprint, readEgressIdentity } from "./egress.js";
 import {
   checkSessionHealth,
+  installSessionState,
+  removeSessionState,
   saveSession,
   sessionPathFor,
   type BrowserLauncher,
@@ -24,19 +27,28 @@ export async function runInboxSync(req: InboxSyncRequest, deps: RunInboxSyncDeps
   let context: BrowserContextLike | undefined;
 
   try {
+    await installSessionState(storageStatePath, req.storage_state);
     browser = await deps.launcher.launch({
       channel: "chrome",
       headless: true,
       storageStatePath,
       proxy,
-      locale: "en-US",
-      timezoneId: "UTC",
+      locale: req.locale,
+      timezoneId: req.timezone_id,
     });
-    context = await browser.newContext({ storageState: storageStatePath, proxy, locale: "en-US", timezoneId: "UTC" });
+    context = await browser.newContext({ storageState: storageStatePath, proxy, locale: req.locale, timezoneId: req.timezone_id });
     context.setDefaultTimeout(TIMEOUTS.action);
     const page = await context.newPage();
     const health = await checkSessionHealth(page);
     if (health !== "ok") return { ok: false, session_health: health, reauth_required: true };
+
+    const egress = await readEgressIdentity(page);
+    const fingerprint = proxyFingerprint(req.proxy_url, egress.ip);
+    if (egress.ip !== req.expected_egress_ip) throw new Error("proxy_egress_mismatch");
+    if (fingerprint !== req.expected_proxy_fingerprint) {
+      throw new Error("proxy_fingerprint_mismatch");
+    }
+    if (egress.timezone !== req.timezone_id) throw new Error("proxy_timezone_mismatch");
 
     await page.goto(MESSAGING_URL, { waitUntil: "domcontentloaded", timeout: TIMEOUTS.action });
     await page.waitForTimeout(TIMEOUTS.settle);
@@ -58,10 +70,20 @@ export async function runInboxSync(req: InboxSyncRequest, deps: RunInboxSyncDeps
       messages.push({ external_ref: externalRef, participant_profile_url: new URL(profileUrl, "https://www.linkedin.com").toString(), body, occurred_at: occurredAt });
     }
 
-    await saveSession(context, storageStatePath);
-    return { ok: true, session_health: "ok", messages };
+    const storageState = await saveSession(context, storageStatePath);
+    return {
+      ok: true,
+      session_health: "ok",
+      messages,
+      storage_state: storageState,
+      egress_ip: egress.ip,
+      egress_timezone: egress.timezone,
+      proxy_fingerprint: fingerprint,
+      connection_version: req.connection_version,
+    };
   } finally {
     if (context) await context.close().catch(() => undefined);
     if (browser) await browser.close().catch(() => undefined);
+    await removeSessionState(storageStatePath).catch(() => undefined);
   }
 }

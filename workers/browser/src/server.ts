@@ -14,22 +14,26 @@
  */
 
 import Fastify from "fastify";
+import { withAccountMutex } from "./accountMutex.js";
 import { SlotPool } from "./pool.js";
 import { runAction, type RunActionDeps } from "./runAction.js";
 import { runDiscover, type RunDiscoverDeps } from "./runDiscover.js";
 import { runInboxSync } from "./runInboxSync.js";
+import { runSessionValidation } from "./runSessionValidation.js";
 import { ensureSessionsDir, playwrightLauncher, type BrowserLauncher } from "./session.js";
 import { redact } from "./proxy.js";
 import {
   DiscoverRequestSchema,
   ExecuteRequestSchema,
   InboxSyncRequestSchema,
+  SessionValidationRequestSchema,
   type DiscoverResponse,
   type ExecuteFailedResponse,
   type ExecuteResponse,
   type HealthResponse,
   type InboxSyncResponse,
   type MetricsResponse,
+  type SessionValidationResponse,
 } from "./types.js";
 
 export interface ServerConfig {
@@ -41,6 +45,7 @@ export interface ServerConfig {
   sessionPath?: RunActionDeps["sessionPath"];
   /** Test seam: override the SOURCING storageState path resolver (discovery). */
   sourcingSessionPath?: RunDiscoverDeps["sessionPath"];
+  authorizeMutation?: RunActionDeps["authorizeMutation"];
 }
 
 export function configFromEnv(overrides: Partial<ServerConfig> = {}): ServerConfig {
@@ -80,7 +85,7 @@ export function buildServer(config: ServerConfig) {
     logger: {
       level: process.env.LOG_LEVEL ?? "info",
       // Never let proxy credentials reach a log line.
-      redact: { paths: ["req.body.proxy_url"], censor: "[redacted]" },
+      redact: { paths: ["req.body.proxy_url", "req.body.storage_state"], censor: "[redacted]" },
     },
   });
   const pool = new SlotPool(config.slots);
@@ -113,10 +118,11 @@ export function buildServer(config: ServerConfig) {
       const req = parsed.data;
 
       // One /execute performs exactly ONE atomic action, inside one slot.
-      return pool.run(async () => {
+      return withAccountMutex(req.linkedin_account_id, () => pool.run(async () => {
         const deps: RunActionDeps = {
           launcher: config.launcher,
           ...(config.sessionPath ? { sessionPath: config.sessionPath } : {}),
+          ...(config.authorizeMutation ? { authorizeMutation: config.authorizeMutation } : {}),
         };
         try {
           // runAction owns the lifecycle and classifies failures by outcome certainty.
@@ -165,7 +171,7 @@ export function buildServer(config: ServerConfig) {
           };
           return failed;
         }
-      });
+      }));
     },
   );
 
@@ -214,6 +220,35 @@ export function buildServer(config: ServerConfig) {
   );
 
   app.post(
+    "/session/validate",
+    async (
+      request,
+      reply,
+    ): Promise<SessionValidationResponse | { error: string; details: unknown }> => {
+      const parsed = SessionValidationRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        reply.code(422);
+        return { error: "invalid_request", details: parsed.error.flatten() };
+      }
+
+      return withAccountMutex(parsed.data.linkedin_account_id, () => pool.run(async () => {
+        try {
+          return await runSessionValidation(parsed.data, {
+            launcher: config.launcher,
+            ...(config.sessionPath ? { sessionPath: config.sessionPath } : {}),
+          });
+        } catch (err) {
+          reply.code(502);
+          return {
+            error: "session_validation_failed",
+            details: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }));
+    },
+  );
+
+  app.post(
     "/inbox/sync",
     async (request, reply): Promise<InboxSyncResponse | { error: string; details: unknown }> => {
       const parsed = InboxSyncRequestSchema.safeParse(request.body);
@@ -222,7 +257,7 @@ export function buildServer(config: ServerConfig) {
         return { error: "invalid_request", details: parsed.error.flatten() };
       }
 
-      return pool.run(async () => {
+      return withAccountMutex(parsed.data.linkedin_account_id, () => pool.run(async () => {
         try {
           return await runInboxSync(parsed.data, {
             launcher: config.launcher,
@@ -232,7 +267,7 @@ export function buildServer(config: ServerConfig) {
           reply.code(502);
           return { error: "inbox_sync_failed", details: err instanceof Error ? err.message : String(err) };
         }
-      });
+      }));
     },
   );
 

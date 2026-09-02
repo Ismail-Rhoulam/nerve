@@ -52,12 +52,22 @@ defmodule Nerve.Handoffs.Case do
     |> validate_number(:confidence, greater_than_or_equal_to: 0.0, less_than_or_equal_to: 1.0)
     |> put_change(:status, "open")
     |> unique_constraint(:conversation_id, name: :one_open_handoff_per_conversation)
+    |> unique_constraint([:tenant_id, :matched_message_id],
+      name: :handoff_cases_one_per_inbound_message
+    )
   end
 
   def acknowledge_changeset(case_record) do
     case_record
     |> change(status: "acknowledged", acknowledged_at: DateTime.utc_now())
     |> validate_inclusion(:status, @statuses)
+  end
+
+  def reassign_changeset(case_record, assignee_user_id) do
+    case_record
+    |> change(assignee_user_id: assignee_user_id)
+    |> validate_required([:assignee_user_id])
+    |> validate_inclusion(:status, ["open", "acknowledged"])
   end
 
   def resolve_changeset(case_record, resolution) when resolution in @resolutions do

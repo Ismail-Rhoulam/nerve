@@ -18,6 +18,8 @@ export interface ActionContext {
   actionAttemptId: string;
   params: Params;
   dryRun: boolean;
+  executeBefore: string;
+  authorizeMutation: () => Promise<void>;
 }
 
 export interface ActionOutcome {
@@ -61,7 +63,18 @@ export async function finalMutationClick(
   targetUrl: string,
   control: string,
   click: () => Promise<void>,
+  verify: () => Promise<boolean>,
 ): Promise<void> {
+  if (Date.now() >= Date.parse(ctx.executeBefore)) {
+    throw new Error("execution_deadline_expired");
+  }
+
+  await ctx.authorizeMutation();
+
+  if (Date.now() >= Date.parse(ctx.executeBefore)) {
+    throw new Error("execution_deadline_expired");
+  }
+
   try {
     await click();
   } catch (cause) {
@@ -71,6 +84,26 @@ export async function finalMutationClick(
       { cause },
     );
   }
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      if (await verify()) return;
+    } catch {
+      // A SPA rerender can briefly detach the locator. Re-query on the next pass.
+    }
+
+    if (Date.now() >= Date.parse(ctx.executeBefore)) break;
+    await ctx.page.waitForTimeout(300);
+  }
+
+  throw new OutcomeUnknownError(
+    `final ${control} click returned without durable UI confirmation`,
+    evidence(ctx, targetUrl, control, true),
+  );
+}
+
+export async function requireEnabled(control: { isEnabled?: () => Promise<boolean> }, name: string): Promise<void> {
+  if (control.isEnabled && !(await control.isEnabled())) throw new Error(`${name} control is disabled`);
 }
 
 /** jitter(base) => base..2*base, so pacing is never a fixed pattern (.docs/05 #8). */

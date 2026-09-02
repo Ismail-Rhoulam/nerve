@@ -20,7 +20,7 @@ defmodule Nerve.ActionAttemptsTest do
     }
 
     assert {:ok, attempt} = ActionAttempts.create_attempt(tenant, attrs)
-    assert attempt.outcome == "pending"
+    assert attempt.outcome == "reserved"
 
     assert {:error, changeset} = ActionAttempts.create_attempt(tenant, attrs)
     assert "has already been taken" in errors_on(changeset).linkedin_account_id

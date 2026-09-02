@@ -11,12 +11,24 @@
  */
 
 import { SELECTORS, TIMEOUTS } from "./selectors.js";
-import { evidence, finalMutationClick, jitter, navigateToTarget, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
+import { evidence, finalMutationClick, jitter, navigateToTarget, requireEnabled, requireParam, type ActionContext, type ActionOutcome } from "./common.js";
+import { findNewOwnedTextEntity, requireProfileOwnership, stableReferences } from "./ownership.js";
 
 export async function comment(ctx: ActionContext): Promise<ActionOutcome> {
   const postUrl = requireParam(ctx.params, "post_url");
   const body = requireParam(ctx.params, "comment_body");
+  const actorProfileUrl = requireParam(ctx.params, "actor_profile_url");
+  const targetOwnerProfileUrl = requireParam(ctx.params, "target_owner_profile_url");
   await navigateToTarget(ctx.page, postUrl, ctx.params, TIMEOUTS.settle);
+
+  const post = ctx.page.locator(SELECTORS.postRoot).first();
+  if (!(await post.isVisible())) throw new Error("target post is not visible");
+  await requireProfileOwnership(
+    post.locator(SELECTORS.postOwnerLink),
+    targetOwnerProfileUrl,
+    "target post owner does not match the approved prospect",
+  );
+  const baseline = await stableReferences(post.locator(SELECTORS.commentItem));
 
   const box = ctx.page.getByRole("textbox", { name: SELECTORS.commentBox }).first();
   const present = await box.isVisible();
@@ -28,20 +40,46 @@ export async function comment(ctx: ActionContext): Promise<ActionOutcome> {
   await box.pressSequentially(body, { delay: jitter(60) });
 
   if (ctx.dryRun) {
-    return outcome(ctx, postUrl, body, true);
+    return outcome(ctx, postUrl, body, true, null);
   }
 
   const postButton = ctx.page.getByRole("button", { name: SELECTORS.postCommentButton }).first();
-  await finalMutationClick(ctx, postUrl, "post_comment", () =>
-    postButton.click({ timeout: TIMEOUTS.action }),
+  await requireEnabled(postButton, "post comment");
+  let externalReference: string | null = null;
+  await finalMutationClick(
+    ctx,
+    postUrl,
+    "post_comment",
+    () => postButton.click({ timeout: TIMEOUTS.action }),
+    async () => {
+      externalReference = await findNewOwnedTextEntity(
+        post.locator(SELECTORS.commentItem),
+        baseline,
+        body,
+        actorProfileUrl,
+        SELECTORS.commentBody,
+        SELECTORS.commentActorLink,
+      );
+      return externalReference !== null;
+    },
   );
-  return outcome(ctx, postUrl, body, false);
+  return outcome(ctx, postUrl, body, false, externalReference);
 }
 
-function outcome(ctx: ActionContext, postUrl: string, body: string, dryRun: boolean): ActionOutcome {
+function outcome(ctx: ActionContext, postUrl: string, body: string, dryRun: boolean, externalReference: string | null): ActionOutcome {
+  const externalEvidence = evidence(ctx, postUrl, "post_comment", !dryRun);
+  externalEvidence.read_after_write_verified = externalReference !== null;
+  externalEvidence.already_completed = false;
+  externalEvidence.completion_kind = dryRun ? "dry_run" : "created_by_attempt";
+  externalEvidence.verification_scope = "actor+target_post+new_comment";
+  if (externalReference) {
+    externalEvidence.external_reference = externalReference;
+    externalEvidence.verified_at = new Date().toISOString();
+  }
+
   return {
-    result: { action: "comment", post_url: postUrl, comment_length: body.length, posted: !dryRun },
-    externalEvidence: evidence(ctx, postUrl, "post_comment", !dryRun),
+    result: { action: "comment", post_url: postUrl, comment_length: body.length, posted: !dryRun, already_completed: false },
+    externalEvidence,
     events: [
       {
         event_type: "comment_posted",

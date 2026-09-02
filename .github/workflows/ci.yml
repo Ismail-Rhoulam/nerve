@@ -86,6 +86,8 @@ jobs:
 
       - run: mix deps.get
       - run: mix deps.compile
+      - name: Dependency security audit
+        run: mix hex.audit
       - name: Compile with warnings-as-errors (a boundary breach fails here)
         run: mix compile --warnings-as-errors
       - run: mix format --check-formatted
@@ -113,8 +115,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - run: npm ci
+        working-directory: workers/browser
+      - name: Dependency security audit
+        run: npm audit --audit-level=moderate
         working-directory: workers/browser
       - run: npm test
         working-directory: workers/browser

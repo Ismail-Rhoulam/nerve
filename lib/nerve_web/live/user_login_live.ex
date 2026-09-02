@@ -21,8 +21,7 @@ defmodule NerveWeb.UserLoginLive do
           type="text"
           label="Workspace"
           placeholder="leave blank if you have one workspace"
-        />
-        <.input field={@form[:email]} type="email" label="Email" required />
+        /> <.input field={@form[:email]} type="email" label="Email" required />
         <.input field={@form[:password]} type="password" label="Password" required />
         <.button type="submit" phx-disable-with="Signing in..." class="w-full justify-center">
           Sign in

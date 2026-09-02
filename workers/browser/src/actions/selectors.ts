@@ -14,18 +14,33 @@ export const SELECTORS = {
 
   /** "Like / React" button on a post (accessible-name pattern). */
   likeButton: /^(react|like)\b/i,
+  unlikeButton: /^unlike$/i,
 
   /** "Follow" button on a profile/post. */
   followButton: /^follow$/i,
+  followingButton: /^following$/i,
 
   /** "Connect" button on a profile. */
   connectButton: /^connect$/i,
+  pendingInviteButton: /^(pending|invitation sent|withdraw)$/i,
 
   /** Comment composer textbox accessible name. */
   commentBox: /add a comment|comment|text editor for creating content/i,
 
   /** "Post" / "Comment" submit button in the composer. */
   postCommentButton: /^(post|comment)$/i,
+
+  /** Ownership-scoped comment verification surface on the targeted post. */
+  postRoot:
+    "div.feed-shared-update-v2, [data-urn^='urn:li:activity'], article.feed-shared-update-v2",
+  postOwnerLink:
+    ".update-components-actor__meta-link[href*='/in/'], .feed-shared-actor__container-link[href*='/in/']",
+  commentItem:
+    "article.comments-comment-entity, .comments-comment-item, [data-id^='urn:li:comment']",
+  commentBody:
+    ".comments-comment-item__main-content, .comments-comment-item-content-body, .update-components-text",
+  commentActorLink:
+    ".comments-post-meta__actor-link[href*='/in/'], .comments-comment-meta__description-container[href*='/in/']",
 
   /** Connection-request modal "Add a note" button. */
   addNoteButton: /^add a note$/i,
@@ -44,6 +59,18 @@ export const SELECTORS = {
 
   /** Direct-message composer final mutation control. */
   sendMessageButton: /^send$/i,
+
+  /** The active direct-message thread and its ownership/evidence fields. */
+  messageThread:
+    "div.msg-overlay-conversation-bubble, div.msg-thread, main.scaffold-layout__main",
+  messageParticipantLink:
+    ".msg-thread__link-to-profile[href*='/in/'], .msg-overlay-bubble-header__details a[href*='/in/']",
+  outboundMessageItem:
+    "li.msg-s-message-list__event, .msg-s-event-listitem",
+  outboundMessageBody:
+    ".msg-s-event-listitem__body, .msg-s-message-group__message-bubble",
+  outboundMessageActorLink:
+    ".msg-s-message-group__profile-link[href*='/in/'], .msg-s-message-group__name[href*='/in/']",
 
   /* ── Discovery (read-only sourcing) selectors ───────────────────────────────
    * Harvest surfaces only — never a mutating control. Kept as resilient,

@@ -63,8 +63,7 @@ defmodule NerveWeb.EventLogLive do
         type="select"
         label="Event"
         options={Enum.map(Pilot.inbound_events(), &{humanize(&1), &1})}
-      />
-      <.button type="submit">Log + recompute warmth</.button>
+      /> <.button type="submit">Log + recompute warmth</.button>
     </.form>
 
     <p :if={@last} class="mt-4 text-sm text-zinc-500">{@last}</p>

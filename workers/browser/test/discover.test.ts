@@ -11,8 +11,10 @@ import { runDiscover } from "../src/runDiscover.js";
 import { DiscoverRequestSchema, type Candidate } from "../src/types.js";
 import { SELECTORS } from "../src/actions/selectors.js";
 import { makeDiscoverMock, type MockRow } from "./mockDiscover.js";
+import path from "node:path";
 
-const sessionPath = (sessionId: string) => `/tmp/test-sourcing/${sessionId}.json`;
+const sessionPath = (sessionId: string) =>
+  path.resolve(process.cwd(), "../../.tmp/browser", `discover-${process.pid}`, `${sessionId}.json`);
 
 function req(overrides: Record<string, unknown> = {}) {
   return DiscoverRequestSchema.parse({
@@ -98,7 +100,7 @@ describe("runDiscover — people_search", () => {
     // refreshed sourcing session persisted + browser torn down
     expect(log.storageSaves).toHaveLength(1);
     expect(log.storageSaves[0]?.indexedDB).toBe(true);
-    expect(log.storageSaves[0]?.path).toBe(sessionPath("sourcing-1"));
+    expect(log.newContextWith?.storageState).toBe(sessionPath("sourcing-1"));
     expect(log.contextClosed && log.browserClosed).toBe(true);
   });
 

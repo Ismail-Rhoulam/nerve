@@ -9,6 +9,7 @@ import { describe, it, expect } from "vitest";
 import { buildServer, type ServerConfig } from "../src/server.js";
 import { SELECTORS } from "../src/actions/selectors.js";
 import { makeDiscoverMock, type DiscoverMockOptions, type MockRow } from "./mockDiscover.js";
+import path from "node:path";
 
 const SEARCH_SEL = SELECTORS.discover.searchResultItem;
 
@@ -27,7 +28,13 @@ function makeApp(mockOpts: DiscoverMockOptions = {}, slots = 4) {
     host: "127.0.0.1",
     port: 0,
     launcher,
-    sourcingSessionPath: (sessionId) => `/tmp/test-sourcing/${sessionId}.json`,
+    sourcingSessionPath: (sessionId) =>
+      path.resolve(
+        process.cwd(),
+        "../../.tmp/browser",
+        `discover-server-${process.pid}`,
+        `${sessionId}.json`,
+      ),
   };
   return { app: buildServer(config), log };
 }

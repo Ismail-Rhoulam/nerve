@@ -78,7 +78,7 @@ defmodule NerveWeb.CampaignsLive do
     </.header>
     <div class="grid gap-6 lg:grid-cols-2">
       <section class="nerve-panel p-5">
-        <.form for={@form} phx-submit="save" class="space-y-4">
+        <.form id="campaign-form" for={@form} phx-submit="save" class="space-y-4">
           <.input field={@form[:name]} label="Campaign name" required />
           <.input
             field={@form[:linkedin_account_id]}

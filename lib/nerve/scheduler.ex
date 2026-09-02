@@ -9,19 +9,29 @@ defmodule Nerve.Scheduler do
       warm-up ramp).
   """
   use Boundary,
-    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.LinkedIn],
+    deps: [Nerve, Nerve.Repo, Nerve.Tenancy, Nerve.LinkedIn, Nerve.ActionAttempts],
     exports: [Supervisor, Window, ActionCap]
 
   alias Nerve.Scheduler.{ActionCap, Window}
 
   @doc "Atomic check-and-reserve of one action against the caps."
-  defdelegate reserve(tenant_id, account_id, type), to: ActionCap
+  def reserve(tenant_id, account_id, type, opts \\ []),
+    do: ActionCap.reserve(tenant_id, account_id, type, opts)
 
   @doc "Remaining daily action budget for a tenant."
   defdelegate daily_remaining(tenant_id, account_id), to: ActionCap
 
+  defdelegate release(tenant_id, action_attempt_id), to: ActionCap
+  defdelegate consume(tenant_id, action_attempt_id), to: ActionCap
+  defdelegate mark_unknown(tenant_id, action_attempt_id), to: ActionCap
+  defdelegate authorize_reservation(tenant_id, action_attempt_id), to: ActionCap
+  defdelegate reconcile_expired(tenant_id), to: ActionCap
+
   @doc "Business-hours window status for a tenant (or timezone)."
   defdelegate window_status(tenant_or_tz), to: Window, as: :status
+
+  @doc "Returns either the final UTC mutation deadline or a durable deferral interval."
+  defdelegate execution_window(account), to: Window, as: :decision
 
   @doc """
   Adds randomized jitter (no fixed cadence — invariant #8) to a base time. Used by

@@ -47,6 +47,56 @@ defmodule Nerve.Conversations do
     end)
   end
 
+  def get_message_by_dedup(%Tenant{} = tenant, dedup_key) do
+    Tenancy.with_tenant(tenant, fn -> Repo.get_by(Message, dedup_key: dedup_key) end)
+  end
+
+  def advance_message_processing(%Tenant{} = tenant, message_id, state, attrs \\ %{}) do
+    Tenancy.with_tenant(tenant, fn ->
+      message = Repo.get!(Message, message_id, lock: "FOR UPDATE")
+
+      if processing_rank(message.processing_state) >= processing_rank(state) do
+        {:ok, message}
+      else
+        message
+        |> Message.processing_changeset(
+          attrs
+          |> Map.put(:processing_state, state)
+          |> Map.put(:processing_error, nil)
+          |> then(fn values ->
+            if state == "completed",
+              do: Map.put(values, :processed_at, DateTime.utc_now()),
+              else: values
+          end)
+        )
+        |> Repo.update()
+      end
+    end)
+  end
+
+  def start_message_processing(%Tenant{} = tenant, message_id) do
+    Tenancy.with_tenant(tenant, fn ->
+      message = Repo.get!(Message, message_id, lock: "FOR UPDATE")
+
+      message
+      |> Message.processing_changeset(%{
+        processing_attempts: message.processing_attempts + 1,
+        processing_error: nil
+      })
+      |> Repo.update()
+    end)
+  end
+
+  def mark_message_processing_error(%Tenant{} = tenant, message_id, reason) do
+    Tenancy.with_tenant(tenant, fn ->
+      message = Repo.get!(Message, message_id, lock: "FOR UPDATE")
+
+      message
+      |> Message.processing_changeset(%{processing_error: inspect(reason)})
+      |> Repo.update()
+    end)
+  end
+
   def record_message(%Tenant{} = tenant, %Conversation{} = conversation, attrs) do
     now = value(attrs, :occurred_at) || DateTime.utc_now()
     direction = to_string(value(attrs, :direction))
@@ -86,6 +136,12 @@ defmodule Nerve.Conversations do
     |> Repo.update!()
   end
 
+  def reassign_human!(%Conversation{} = conversation, user_id) do
+    conversation
+    |> Conversation.changeset(%{owner_type: "human", owner_user_id: user_id})
+    |> Repo.update!()
+  end
+
   def resolve!(%Conversation{} = conversation, resolution)
       when resolution in ~w(resume freeze complete) do
     attrs =
@@ -100,6 +156,12 @@ defmodule Nerve.Conversations do
 
   defp timestamp_attr("inbound", now), do: %{last_inbound_at: now}
   defp timestamp_attr("outbound", now), do: %{last_outbound_at: now}
+  defp processing_rank("stored"), do: 0
+  defp processing_rank("automation_halted"), do: 1
+  defp processing_rank("reply_event_recorded"), do: 2
+  defp processing_rank("warmth_scored"), do: 3
+  defp processing_rank("effects_applied"), do: 4
+  defp processing_rank("completed"), do: 5
   defp value(map, key), do: Map.get(map, key) || Map.get(map, to_string(key))
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 end

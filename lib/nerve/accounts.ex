@@ -12,6 +12,11 @@ defmodule Nerve.Accounts do
   alias Nerve.Tenancy.Tenant
   alias Nerve.Accounts.{User, UserToken}
 
+  @doc "Lists notification recipients inside one tenant boundary."
+  def list_users(%Tenant{} = tenant) do
+    Tenancy.with_tenant(tenant, fn -> Repo.all(User) end)
+  end
+
   @doc "Registers an operator inside a tenant's context."
   @spec register_user(Tenant.t(), map()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t()}
   def register_user(%Tenant{} = tenant, attrs) do

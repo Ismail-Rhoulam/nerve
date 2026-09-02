@@ -18,12 +18,17 @@ defmodule NerveWeb.HandoffsLiveTest do
           "name" => "Meeting requested",
           "description" => "Prospect asks to schedule a meeting",
           "examples" => "can we schedule a meeting\nsend me your calendar",
+          "phrases" => "schedule a meeting",
+          "intents" => "meeting_request",
+          "categories" => "buying_intent",
+          "assignee_user_id" => ctx.user.id,
           "confidence_threshold" => "0.85",
-          "severity" => "high"
+          "severity" => "high",
+          "email" => "true"
         }
       })
 
-    assert html =~ "Handoff signal activated."
+    assert html =~ "Handoff signal version saved."
     assert html =~ "Meeting requested"
 
     [signal] = Handoffs.list_active_signals(ctx.tenant)
