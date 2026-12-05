@@ -7,7 +7,7 @@
 Find people already showing buying signals — understand why they matter — turn warm intent into qualified leads.
 
 [![Status](https://img.shields.io/badge/status-MVP%20development-orange?style=flat-square)](.)
-[![License](https://img.shields.io/badge/license-Proprietary-red?style=flat-square)](.)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](.)
 
 </div>
 
@@ -136,4 +136,4 @@ The first version focuses on:
 
 ## License
 
-Proprietary — All rights reserved.
+MIT
